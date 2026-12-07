@@ -1,23 +1,20 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import type { TaskStatus, TraceEvent } from "@forgepilot/core-contracts";
+import type { TaskResult, TaskStatus, TaskSummary, TraceEvent, VerificationCommands } from "@forgepilot/core-contracts";
+import { ReviewPanel } from "./review-card.tsx";
 import "./style.css";
 
-interface Config { repo: string; mode: "demo" | "model"; demoDescription: string }
-interface Task {
-  id: string;
-  status: TaskStatus;
-  description: string;
-  result?: { summary: string; diff: string };
-}
+interface Config { repo: string; mode: "demo" | "model"; demoDescription: string; retrieval: "local" | "enterprise";
+  verificationCommands: VerificationCommands }
+type Task = TaskSummary & { result?: TaskResult };
 
 const label = {
-  queued: "排队中", running: "执行中", succeeded: "验证通过", failed: "执行失败", cancelled: "已取消",
+  queued: "排队中", running: "执行中", succeeded: "验证通过", failed: "执行失败", cancelled: "已取消", interrupted: "已中断",
 };
 const kinds = {
   status: "任务", verification: "验证", model_request: "模型",
-  model_response: "模型", tool_call: "调用", tool_result: "工具",
+  model_response: "模型", tool_call: "调用", tool_result: "工具", guardrail: "护栏",
 };
 const moving = (status: TaskStatus | undefined) => status === "queued" || status === "running";
 const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
@@ -34,6 +31,7 @@ function App() {
   const [description, setDescription] = useState("");
   const [id, setId] = useState(() => localStorage.getItem("forgepilot.lastTask") ?? "");
   const [task, setTask] = useState<Task>();
+  const [history, setHistory] = useState<TaskSummary[]>([]);
   const [status, setStatus] = useState<TaskStatus>();
   const [trace, setTrace] = useState<TraceEvent[]>([]);
   const [error, setError] = useState("");
@@ -41,8 +39,10 @@ function App() {
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
+  const loadHistory = () => api<TaskSummary[]>("/api/tasks").then(setHistory);
   useEffect(() => {
     void api<Config>("/api/config").then(setConfig).catch((reason: Error) => setError(reason.message));
+    void loadHistory().catch((reason: Error) => setError(reason.message));
   }, []);
 
   useEffect(() => {
@@ -59,6 +59,7 @@ function App() {
       stream.onopen = () => setConnection(false);
       stream.onerror = () => setConnection(true);
       stream.onmessage = (message) => {
+        if (disposed) return;
         const event: TraceEvent = JSON.parse(message.data);
         setTrace((previous) => previous.some(({ id }) => id === event.id) ? previous : [...previous, event]);
         if (event.status) setStatus(event.status);
@@ -68,6 +69,7 @@ function App() {
           setCancelling(false);
           void load().then((updated) => { if (!disposed) setTask(updated); })
             .catch((reason: Error) => { if (!disposed) setError(reason.message); });
+          void loadHistory().catch((reason: Error) => { if (!disposed) setError(reason.message); });
         }
       };
     }).catch((reason: Error) => {
@@ -81,6 +83,18 @@ function App() {
     return () => { disposed = true; stream?.close(); };
   }, [id]);
 
+  function selectTask(taskId: string, currentStatus?: TaskStatus) {
+    if (taskId === id) return;
+    if (taskId) localStorage.setItem("forgepilot.lastTask", taskId);
+    else localStorage.removeItem("forgepilot.lastTask");
+    setTrace([]);
+    setTask(undefined);
+    setConnection(false);
+    setCancelling(false);
+    setStatus(currentStatus);
+    setId(taskId);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitting(true);
@@ -89,12 +103,8 @@ function App() {
       const created = await api<{ id: string }>("/api/tasks", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ description }),
       });
-      localStorage.setItem("forgepilot.lastTask", created.id);
-      setTrace([]);
-      setTask(undefined);
-      setConnection(false);
-      setStatus("queued");
-      setId(created.id);
+      selectTask(created.id, "queued");
+      await loadHistory();
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -155,10 +165,13 @@ function App() {
               <div><dt>代码仓库</dt><dd>{config?.repo ?? "连接中…"}</dd></div>
               <div><dt>Agent</dt><dd>Pi Agent Core</dd></div>
               <div><dt>沙箱</dt><dd>独立 Docker 容器</dd></div>
-              <div><dt>验证命令</dt><dd><code>npm test</code></dd></div>
+              <div><dt>检索</dt><dd>{config?.retrieval === "enterprise" ? "企业索引" : "本地 ripgrep"}</dd></div>
+              <div><dt>验证命令</dt><dd>{config && <code>{config.verificationCommands.test.join(" ")}</code>}</dd></div>
             </dl>
           </section>
         </div>
+        <div className={task?.result ? "run-panels has-review" : "run-panels"}>
+        {task?.result && <ReviewPanel result={task.result} />}
         <section className="panel trace" aria-labelledby="trace">
           <div className="panel-head trace-head">
             <div><h2 id="trace">执行轨迹</h2>{id && <span className="task-id">任务 {id.slice(0, 8)}</span>}</div>
@@ -169,22 +182,28 @@ function App() {
               </button>}
             </div>
           </div>
+          {history.length > 0 && <div className="history-select">
+            <label htmlFor="history-task">任务历史</label>
+            <select id="history-task" value={id} onChange={(event) => selectTask(event.target.value)}>
+              <option value="">选择任务</option>
+              {id && !history.some((entry) => entry.id === id) && <option value={id}>{id.slice(0, 8)}</option>}
+              {history.map((entry) => <option key={entry.id} value={entry.id}>
+                {new Date(entry.createdAt).toLocaleString("zh-CN")} · {label[entry.status]} · {entry.description.slice(0, 32)}
+              </option>)}
+            </select>
+          </div>}
           {connection && <p className="connection" role="status">正在重新连接执行轨迹…</p>}
           {trace.length ? <ol className="timeline" aria-label="任务记录">{trace.map((event) => (
             <li key={event.id} className={`event ${event.status ?? ""}`}>
-              <span className="when">{time.format(new Date(event.time))}</span>
-              <span className="kind">{kinds[event.kind]}</span>
-              {event.detail ? <details open={event.status === "failed"}>
+              <span className="when">{time.format(new Date(event.timestamp))}</span>
+              <span className="kind">{kinds[event.eventType]}</span>
+              {event.detail ? <details open={event.status === "failed" || event.status === "interrupted"}>
                 <summary>{event.title}</summary><pre>{event.detail}</pre>
               </details> : <span className="event-title">{event.title}</span>}
             </li>
           ))}</ol> : <p className="empty">运行任务后，这里会显示工具调用、测试结果和状态变化。</p>}
         </section>
-        {task?.result && <section className="panel result" aria-labelledby="result">
-          <div className="panel-head"><h2 id="result">修复结果</h2></div>
-          <p>{task.result.summary}</p>
-          <pre>{task.result.diff}</pre>
-        </section>}
+        </div>
       </div>
     </main>
   </div>;

@@ -1,0 +1,13 @@
+{
+  "buildCmd": null,
+  "testCmd": ["npm", "--offline", "--ignore-scripts", "test"],
+  "lintCmd": null,
+  "protectedPaths": [],
+  "budget": {
+    "maxSteps": 25,
+    "maxTokens": 120000,
+    "timeoutMs": 600000,
+    "repeatedFailureLimit": 3
+  },
+  "retrieval": { "type": "local" }
+}

@@ -1,12 +1,14 @@
 import { cp, mkdir, mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 import { Context } from "cordis";
-import type { AuthContext, TaskSpec, TraceEntry } from "@forgepilot/core-contracts";
+import type { AuthContext, ReviewCard, TaskResult, TaskSpec, TraceEntry, VerificationEvidence, VerificationKind } from "@forgepilot/core-contracts";
 import { modelAdapter } from "@forgepilot/plugin-llm-adapter";
 import type { ModelConfig } from "@forgepilot/plugin-llm-adapter";
 import { piAgentLoop } from "@forgepilot/plugin-loop-pi";
 import { localRetriever } from "@forgepilot/plugin-retriever-local";
-import { checked, command, DockerWorkspace, sandboxTools } from "@forgepilot/plugin-tools-sandbox";
+import { checked, command, DockerWorkspace, isProtectedPath, sandboxTools } from "@forgepilot/plugin-tools-sandbox";
+import { enterpriseRetriever } from "./enterprise-retriever.ts";
+import type { ProjectPolicy } from "./project-config.ts";
 
 export interface ProjectConfig {
   repo: string;
@@ -15,6 +17,8 @@ export interface ProjectConfig {
   workPath: string;
   image: string;
   model: ModelConfig | null;
+  policy: ProjectPolicy;
+  indexApiKey?: string;
 }
 
 export interface TaskRun {
@@ -24,9 +28,17 @@ export interface TaskRun {
   emit: (event: TraceEntry) => void;
 }
 
-export interface TaskResult {
-  summary: string;
-  diff: string;
+function groupChanges(paths: string[]): ReviewCard["changes"] {
+  const groups = new Map<ReviewCard["changes"][number]["kind"], string[]>();
+  for (const path of paths) {
+    let kind: ReviewCard["changes"][number]["kind"] = "source";
+    if (/(^|\/)(docs?\/|readme\b)|\.(md|rst)$/i.test(path)) kind = "documentation";
+    else if (/\.(json|ya?ml|toml|ini)$|(^|\/)Dockerfile/i.test(path)) kind = "configuration";
+    const group = groups.get(kind) ?? [];
+    group.push(path);
+    groups.set(kind, group);
+  }
+  return [...groups].map(([kind, files]) => ({ kind, files }));
 }
 
 async function prepareBundle(project: ProjectConfig, directory: string, signal: AbortSignal): Promise<string> {
@@ -48,7 +60,8 @@ async function prepareBundle(project: ProjectConfig, directory: string, signal: 
 
 export function runWithDocker(project: ProjectConfig) {
   return async ({ task, auth, signal: cancel, emit }: TaskRun): Promise<TaskResult> => {
-    const timeout = AbortSignal.timeout(600_000);
+    const { budget, commands, retrieval, protectedPaths } = project.policy;
+    const timeout = AbortSignal.timeout(budget.timeoutMs);
     const signal = AbortSignal.any([cancel, timeout]);
     await mkdir(project.workPath, { recursive: true });
     await using directory = await mkdtempDisposable(join(project.workPath, "task-"));
@@ -57,36 +70,57 @@ export function runWithDocker(project: ProjectConfig) {
     const context = new Context();
     let failure: unknown;
     try {
-      emit({ kind: "status", title: "正在创建隔离容器" });
-      await workspace.start(project.image, bundle);
-      emit({ kind: "status", title: "已在容器内检出代码" });
-      context.plugin(sandboxTools, workspace);
-      context.plugin(localRetriever, workspace);
+      emit({ eventType: "status", title: "正在创建隔离容器" });
+      await workspace.start(project.image, bundle, task.id, budget.timeoutMs);
+      emit({ eventType: "status", title: "已在容器内检出代码" });
+      context.plugin(sandboxTools, { workspace, commands, protectedPaths });
+      if (retrieval.type === "enterprise") {
+        context.plugin(enterpriseRetriever, { repo: task.repo, searchUrl: retrieval.searchUrl, signal, apiKey: project.indexApiKey });
+      } else {
+        context.plugin(localRetriever, workspace);
+      }
       context.plugin(modelAdapter, { config: project.model });
       context.plugin(piAgentLoop);
       await context.start();
-      const verify = () => context.forgeToolExecutor.runVerification(task.repo, auth);
-      const baseline = await verify();
-      emit({ kind: "verification", title: `基线测试 · 退出码 ${baseline.exitCode}`, detail: baseline.summary });
+      async function verify(kind: VerificationKind, phase: "baseline" | "final"): Promise<VerificationEvidence> {
+        const command = commands[kind]!;
+        const result = await context.forgeToolExecutor.runVerification(task.repo, auth, kind);
+        const label = { build: "构建", test: "测试", lint: "静态检查" }[kind];
+        emit({ eventType: "verification", input: { phase, command, kind }, exitCode: result.exitCode,
+          durationMs: result.durationMs, title: `${phase === "baseline" ? "基线" : "最终"}${label} · 退出码 ${result.exitCode}`,
+          detail: result.summary });
+        return { ...result, kind, command };
+      }
+      const baseline = await verify("test", "baseline");
       const summary = await context.forgeAgentLoop.run({
-        task, auth, budget: { maxSteps: 25, maxTokens: 120_000, signal }, onEvent: emit,
+        task, auth, budget: { ...budget, signal }, onEvent: emit,
       });
       const diff = await workspace.diff();
       if (!diff.trim()) throw new Error("本次执行没有生成代码差异");
-      const verification = await verify();
-      emit({ kind: "verification", title: `最终测试 · 退出码 ${verification.exitCode}`, detail: verification.summary });
-      if (verification.exitCode !== 0) throw new Error("最终测试未通过");
-      return { summary: summary || "代码已修改，最终测试已通过。", diff };
+      const paths = await workspace.changedPaths();
+      if (paths.some((path) => isProtectedPath(path, protectedPaths))) {
+        throw new Error("工作区含受保护文件的改动，拒绝交付");
+      }
+      const final = [];
+      for (const kind of ["build", "test", "lint"] as const) {
+        if (commands[kind]) final.push(await verify(kind, "final"));
+      }
+      if (diff !== await workspace.diff()) throw new Error("验证命令修改了已跟踪文件，验证证据无法绑定到同一份补丁");
+      return {
+        summary: summary || "代码已修改，请查看验证证据。",
+        diff,
+        reviewCard: { intent: task.description, changes: groupChanges(paths), baseline, final },
+      };
     } catch (error) {
       failure = error;
-      if (timeout.aborted && !cancel.aborted) throw new Error("任务超过 10 分钟执行时限");
+      if (timeout.aborted && !cancel.aborted) throw new Error(`任务超过 ${budget.timeoutMs} ms 执行时限`);
       throw error;
     } finally {
       const results = await Promise.allSettled([context.stop(), workspace.close()]);
       for (const result of results) {
         if (result.status === "rejected") {
           if (!failure) throw result.reason;
-          emit({ kind: "status", title: "任务资源清理失败", detail: String(result.reason) });
+          emit({ eventType: "status", title: "任务资源清理失败", detail: String(result.reason) });
         }
       }
     }

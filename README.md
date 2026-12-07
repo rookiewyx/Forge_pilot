@@ -1,8 +1,40 @@
 # ForgePilot
 
-ForgePilot M1 接收缺陷描述，在独立 Docker 容器内检出代码、运行 Pi Agent、修改文件并验证测试。React 工作台通过 SSE 显示模型请求、工具执行和测试结果。成功的任务提供 Git diff。
+面向企业研发的缺陷修复工作台。ForgePilot 用自研 **Harness** 编排任务，通过 **Cordis** 装配执行能力，由 **Pi Agent Core** 在**一次性 Docker 沙箱**内定位、改码和验证。工作台实时展示执行轨迹，修复评审直接关联变更文件、Git diff 和实际测试结果。
 
-## 本地启动
+```mermaid
+flowchart LR
+    UI["React 工作台<br/>缺陷提交 · 实时轨迹 · 修复评审"]
+    H["ForgePilot Harness<br/>输入校验 · 预算 · 验证与交付"]
+    C["Cordis 任务级装配"]
+    P["Pi Agent Core<br/>模型与工具调用循环"]
+    L["本地 ripgrep"]
+    E["企业索引 HTTP 适配<br/>预留 Zoekt + Tree-sitter"]
+    D["一次性 Docker 沙箱<br/>检出 · 编辑 · 构建与测试"]
+    T["版本化 JSONL<br/>轨迹 · 评审卡 · 历史回放"]
+    B["本地模型 Triage · 规划"]
+    UI -->|缺陷描述| H
+    B -.-> H
+    H --> C
+    C --> P
+    C --> L
+    C --> E
+    P --> D
+    H --> T
+    T -->|SSE 与历史查询| UI
+```
+
+- **受控改码。** 默认保护测试文件和验证入口，项目可追加保护路径。构建、测试和静态检查由操作者配置，最终验证由 Harness 独立执行。
+- **可替换检索。** 任务级 Cordis 上下文按项目选择容器内 ripgrep 或企业索引 HTTP 适配器。企业索引命中携带仓库和 commit，返回结果按配置的仓库权限过滤。
+- **可核对的交付。** 评审卡把修复意图、文件分组、补丁和真实退出码放在一起。已完成任务的轨迹和评审卡在服务重启后可回放。
+
+## 工作台实录
+
+![ForgePilot 示例任务的修复评审与实时执行轨迹](docs/workbench-review.jpg)
+
+内置缺陷是「满 100 元仍收取运费」。演示模型按固定步骤驱动真实的 Pi Agent 和 Docker 工具。基线测试退出码为 `1`，比较符从 `>` 改为 `>=` 后，最终测试退出码为 `0`，三项单测全部通过。
+
+## 本地运行
 
 需要 Node.js 24、npm、Git 和已启动的 Docker Linux 引擎。Windows 可使用 Docker Desktop 的 Linux 容器模式。
 
@@ -12,23 +44,54 @@ npm run sandbox:build
 npm run dev
 ```
 
-打开 [ForgePilot 工作台](http://127.0.0.1:4310)，点击「填入示例缺陷」和「运行修复」。示例仓库包含一个实际会失败的免运费边界测试。示例模型按固定步骤驱动真实的 Pi Agent 和容器工具，适合离线验证集成流程。一次成功运行应看到基线退出码 1、最终退出码 0、三项测试通过，以及比较符由 `>` 改为 `>=` 的 diff。
-
-容器的网络关闭，镜像在构建时安装 Git 和 ripgrep。Docker Hub 无法连接时，可使用可访问的 Node 官方镜像缓存构建。
+打开 [本机工作台](http://127.0.0.1:4310)，点击「填入示例缺陷」和「运行修复」。Docker Hub 无法连接时，可以在构建时传入可访问的 Node 镜像缓存。
 
 ```powershell
 docker build --build-arg NODE_IMAGE=mirror.gcr.io/library/node:24-bookworm-slim -f docker/sandbox-worker.Dockerfile -t forgepilot-sandbox:m1 .
 ```
 
-## 接入真实模型和仓库
+### 配置仓库、模型和验证命令
 
-复制 `.env.example` 为 `.env`，填写 `FORGEPILOT_MODEL_BASE_URL`、`FORGEPILOT_MODEL_ID`，按推理网关要求填写 `FORGEPILOT_MODEL_API_KEY`。模型须支持 OpenAI Chat Completions 流式工具调用。应用会把任务描述和必要的工具返回发给配置的推理端点。
+复制 [环境变量示例](.env.example) 为 `.env`。使用 `FORGEPILOT_REPO_PATH` 指定已授权的本地 Git 仓库，使用 `FORGEPILOT_MODEL_BASE_URL`、`FORGEPILOT_MODEL_ID` 和按需设置的 `FORGEPILOT_MODEL_API_KEY` 接入支持流式工具调用的 OpenAI Chat Completions 端点。
 
-默认仓库是示例仓库。通过 `FORGEPILOT_REPO_PATH` 指定本机已授权的 Git 仓库，沙箱使用该仓库已提交的 `HEAD`，并运行仓库的 `npm test`。项目依赖应能在无网络容器内使用。可以用 `FORGEPILOT_SANDBOX_IMAGE` 指定基于当前沙箱镜像、预装项目依赖的镜像。
+可用 `FORGEPILOT_CONFIG_PATH` 为项目指定一份受信任的配置。默认配置可直接运行示例。命令使用参数数组，在容器内的仓库根目录执行。配置中的 `testCmd` 同时用于基线和最终测试，`buildCmd`、`lintCmd` 可选。Python 项目的测试命令可设为 `["python", "-m", "pytest", "-q"]`，Go 项目可设为 `["go", "test", "./..."]`。运行时与离线依赖通过 `FORGEPILOT_SANDBOX_IMAGE` 指定的镜像预装。 [默认项目配置](forgepilot.config.json)
 
-M1 面向单机操作，HTTP 服务绑定 `127.0.0.1`。关闭网页后，当前服务进程会继续任务。重新打开工作台可回放当前进程里的最近任务。轨迹记录保存在 `.forgepilot/traces/` 下，服务重启后的任务接续属于后续里程碑。
+- `protectedPaths` 支持仓库相对路径、目录和 glob。例如 `["scripts/verify.sh", "quality/**"]`。默认还保护 `*.test.*`、`*.spec.*`、`test/`、`tests/`、常用 Python/Go 测试文件和验证入口配置。
+- 默认预算为 **25 次模型请求、120,000 个按服务商用量报告累计的 token、10 分钟**。每次请求的生成上限受剩余额度约束。达到累计限额后停止后续执行。连续 **3 次**出现归一化后相同的验证失败时熔断并记录原因。
+- 企业检索配置使用 `"retrieval": { "type": "enterprise", "searchUrl": "https://index.example.com/search", "allowedRepos": ["org/shared"] }`。设置 `repoId` 对齐索引里的主仓 ID。适配器发送 `POST { query, repos, limit }`，接收 `{ hits: [{ repo, commit, filePath, line, snippet }] }`。企业索引服务单独部署，仓库读写与验证仍限定在本次任务检出的仓库。可用 `FORGEPILOT_INDEX_API_KEY` 在服务端鉴权。
 
-## 测试
+### 隔离执行和轨迹
+
+HTTP 服务绑定 `127.0.0.1`。任务以已提交的 `HEAD` 为基线，在断网、只读根文件系统和无额外 Linux capabilities 的容器里运行，工作目录和临时目录使用独立的 tmpfs。容器用户是 `1000:1000`，上限为 **2 CPU、2 GiB 内存、128 个进程**。模型与索引请求由宿主 Node 服务发出，容器只处理工作区工具和项目验证命令。API Key 和 Git Token 由宿主处理，容器启动与执行参数均不注入这些凭据。
+
+完成、失败和取消都会进入清理流程，强制移除容器并释放任务临时目录。执行超时会取消当前操作并触发同一清理流程。宿主进程异常退出时，容器仍有独立的最长存活时间。
+
+每个任务对应 `.forgepilot/traces/<taskId>.jsonl`。JSONL 和 SSE 使用同一份 v1 事件结构，核心字段为 `schemaVersion`、`taskId`、`id`、`step`、`eventType`、`toolName`、`input`、`outputTokens`、`totalTokens`、`exitCode`、`durationMs`、`timestamp`。不适用的数据字段为 `null`，`id` 是 SSE 回放游标，终态事件可携带评审结果。工作台可读取旧版日志并回放最近 50 个任务。服务重启时，原本仍在执行的任务会标记为「已中断」，已完成任务保留评审记录。轨迹中包含工单、代码片段和日志，请按项目数据权限管理。 [JSONL Schema 与恢复逻辑](apps/server/src/trace-store.ts)
+
+## 里程碑
+
+| 里程碑 | 状态 | 验收范围 |
+|---|---|---|
+| [x] M1 最小垂直闭环 | 已验收 | 单仓 Bug 修复、Docker 隔离、SSE、测试证据评审卡、版本化轨迹与历史回放 |
+| [ ] M2 企业检索与评审 | 已接检索适配点 | 独立 Zoekt + Tree-sitter 服务、真实跨仓修复、团队权限和 PR 评审集成 |
+| [ ] M3 本地模型与数据闭环 | 规划中 | 本地 Triage、缺参追问、任务分类、长期记忆、离线评测与数据回流 |
+
+## 目录
+
+```text
+apps/web/                         React 任务页、评审卡和历史回放
+apps/server/                      Fastify、Harness、企业索引适配与 JSONL 存储
+packages/core-contracts/          任务、插件、验证证据和事件契约
+packages/plugin-loop-pi/          Pi 执行循环、预算与重复失败熔断
+packages/plugin-llm-adapter/      演示模型和 OpenAI-compatible 推理端点
+packages/plugin-retriever-local/  ripgrep 检索插件
+packages/plugin-tools-sandbox/    容器生命周期、工具权限、配置化验证
+docker/                          一次性沙箱镜像与工作区工具
+examples/                        可复现的免运费边界缺陷
+tests/                           接口、恢复与真实容器验收
+```
+
+## 验证
 
 ```powershell
 npm run build
@@ -36,4 +99,4 @@ npm test
 npm run test:docker
 ```
 
-Docker 集成测试使用真实 Pi、容器和 SSE，检查修复前后的测试退出码、工具顺序、diff 与落盘轨迹。
+普通测试覆盖项目配置、仓库范围过滤、轨迹恢复和熔断规则。Docker 验收覆盖真实的修复前后对照、测试文件写入拦截、重复失败熔断、非 root 与资源限制，以及取消后的容器和临时目录清理。
