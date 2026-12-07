@@ -1,0 +1,14 @@
+{
+  "name": "@forgepilot/plugin-loop-pi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
+    "@forgepilot/core-contracts": "0.1.0",
+    "@forgepilot/plugin-llm-adapter": "0.1.0",
+    "cordis": "^3.18.1"
+  }
+}

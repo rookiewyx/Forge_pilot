@@ -1,0 +1,12 @@
+{
+  "name": "@forgepilot/plugin-llm-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
+    "@forgepilot/core-contracts": "0.1.0",
+    "cordis": "^3.18.1"
+  }
+}

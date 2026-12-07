@@ -1,0 +1,76 @@
+export interface AuthContext {
+  readonly userId: string;
+  readonly teamId: string;
+  readonly allowedRepos: readonly string[];
+  readonly canWriteCode: boolean;
+  readonly canRunShell: boolean;
+}
+
+export interface TaskSpec {
+  readonly id: string;
+  readonly repo: string;
+  readonly description: string;
+}
+
+export interface ExecutionBudget {
+  readonly maxSteps: number;
+  readonly maxTokens: number;
+  readonly signal: AbortSignal;
+}
+
+export interface CodeHit {
+  filePath: string;
+  line: number;
+  snippet: string;
+}
+
+export interface VerificationResult {
+  exitCode: number;
+  summary: string;
+}
+
+export interface IRetrieverService {
+  searchCode(repo: string, query: string, auth: AuthContext): Promise<CodeHit[]>;
+}
+
+export interface IToolExecutorService {
+  readFile(repo: string, path: string, auth: AuthContext): Promise<string>;
+  applyPatch(repo: string, path: string, before: string, after: string, auth: AuthContext): Promise<void>;
+  runVerification(repo: string, auth: AuthContext): Promise<VerificationResult>;
+}
+
+export interface IModelAdapter<TModel, TStream> {
+  readonly model: TModel;
+  readonly stream: TStream;
+}
+
+export interface IAgentLoopService {
+  run(input: {
+    task: TaskSpec;
+    auth: AuthContext;
+    budget: ExecutionBudget;
+    onEvent: (event: TraceEntry) => void;
+  }): Promise<string>;
+}
+
+export type TaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export interface TraceEntry {
+  kind: "status" | "model_request" | "model_response" | "tool_call" | "tool_result" | "verification";
+  title: string;
+  detail?: string;
+  status?: TaskStatus;
+}
+
+export interface TraceEvent extends TraceEntry {
+  id: number;
+  time: string;
+}
+
+export const demoDescription = "满 100 元应免运费，但订单金额刚好为 100 元时仍被收取 12 元。请恢复免运费规则并运行回归测试。";
+
+export function requireRepo(auth: AuthContext, workspaceRepo: string, repo: string): void {
+  if (repo !== workspaceRepo || !auth.allowedRepos.includes(repo)) {
+    throw new Error("当前任务没有目标仓库的访问权限");
+  }
+}
