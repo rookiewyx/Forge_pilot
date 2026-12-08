@@ -66,7 +66,7 @@ HTTP 服务绑定 `127.0.0.1`。任务以已提交的 `HEAD` 为基线，在断�
 
 完成、失败和取消都会进入清理流程，强制移除容器并释放任务临时目录。执行超时会取消当前操作并触发同一清理流程。宿主进程异常退出时，容器仍有独立的最长存活时间。
 
-每个任务对应 `.forgepilot/traces/<taskId>.jsonl`。JSONL 和 SSE 使用同一份 v1 事件结构，核心字段为 `schemaVersion`、`taskId`、`id`、`step`、`eventType`、`toolName`、`input`、`outputTokens`、`totalTokens`、`exitCode`、`durationMs`、`timestamp`。不适用的数据字段为 `null`，`id` 是 SSE 回放游标，终态事件可携带评审结果。工作台可读取旧版日志并回放最近 50 个任务。服务重启时，原本仍在执行的任务会标记为「已中断」，已完成任务保留评审记录。轨迹中包含工单、代码片段和日志，请按项目数据权限管理。 [JSONL Schema 与恢复逻辑](apps/server/src/trace-store.ts)
+每个任务对应 `.forgepilot/traces/<taskId>.jsonl`。JSONL 和 SSE 使用同一份 v1 事件结构，核心字段为 `schemaVersion`、`taskId`、`id`、`step`、`eventType`、`toolName`、`input`、`outputTokens`、`totalTokens`、`exitCode`、`durationMs`、`timestamp`。不适用的数据字段为 `null`，`id` 是 SSE 回放游标，终态事件可携带评审结果。工作台可读取旧版日志并回放最近 50 个任务。服务重启时，原本仍在执行的任务会标记为「已中断」，已完成任务保留评审记录。轨迹中包含工单、代码片段和日志，请按项目数据权限管理。 [JSONL 格式与旧版日志读取](apps/server/src/trace-store.ts)
 
 ## 里程碑
 
@@ -79,17 +79,22 @@ HTTP 服务绑定 `127.0.0.1`。任务以已提交的 `HEAD` 为基线，在断�
 ## 目录
 
 ```text
-apps/web/                         React 任务页、评审卡和历史回放
-apps/server/                      Fastify、Harness、企业索引适配与 JSONL 存储
-packages/core-contracts/          任务、插件、验证证据和事件契约
-packages/plugin-loop-pi/          Pi 执行循环、预算与重复失败熔断
-packages/plugin-llm-adapter/      演示模型和 OpenAI-compatible 推理端点
-packages/plugin-retriever-local/  ripgrep 检索插件
-packages/plugin-tools-sandbox/    容器生命周期、工具权限、配置化验证
-docker/                          一次性沙箱镜像与工作区工具
-examples/                        可复现的免运费边界缺陷
-tests/                           接口、恢复与真实容器验收
+apps/web/                              React 工作台、任务模式、SSE 客户端和评审卡
+apps/server/                           Fastify 路由、任务服务、Harness 与 JSONL 存储
+packages/core-contracts/               任务、插件、验证证据和事件契约
+packages/plugin-loop-pi/               Pi 执行循环、预算与重复失败熔断
+packages/plugin-llm-adapter/           演示模型和 OpenAI-compatible 推理端点
+packages/plugin-retriever-local/       ripgrep 检索插件
+packages/plugin-retriever-enterprise/  企业索引 HTTP 检索插件
+packages/plugin-tools-sandbox/         Cordis 工具注册、Docker 工作区和写保护
+docker/                               一次性沙箱镜像与工作区工具
+examples/                             可复现的免运费边界缺陷
+tests/                                接口、恢复与真实容器验收
+services/                             独立索引与工单模型服务的预留目录
+eval/                                 离线评测任务集与消融实验的预留目录
 ```
+
+网页由 [任务模式](apps/web/src/task-mode.tsx) 展示状态，由 [任务客户端](apps/web/src/task-client.ts) 调用 HTTP 和 SSE 接口。后端 [任务路由](apps/server/src/task-routes.ts) 把请求交给 [任务服务](apps/server/src/task-service.ts)，后者负责运行状态、取消和历史恢复。[Harness](apps/server/src/harness.ts) 负责按项目配置装配执行插件。
 
 ## 验证
 

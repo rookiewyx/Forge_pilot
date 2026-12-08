@@ -1,0 +1,12 @@
+{
+  "name": "@forgepilot/plugin-retriever-enterprise",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@forgepilot/core-contracts": "0.1.0",
+    "cordis": "^3.18.1",
+    "zod": "^4.1.0"
+  }
+}

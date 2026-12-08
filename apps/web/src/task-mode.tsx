@@ -1,0 +1,98 @@
+import { useState } from "react";
+import type { FormEvent } from "react";
+import { ReviewPanel } from "./review-card.tsx";
+import type { useTaskSession } from "./use-task-session.ts";
+
+const label = {
+  queued: "排队中", running: "执行中", succeeded: "验证通过", failed: "执行失败", cancelled: "已取消", interrupted: "已中断",
+};
+const kinds = {
+  status: "任务", verification: "验证", model_request: "模型",
+  model_response: "模型", tool_call: "调用", tool_result: "工具", guardrail: "护栏",
+};
+const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+export function TaskMode({ session }: { session: ReturnType<typeof useTaskSession> }) {
+  const { config, id, task, history, status, trace, error, reconnecting, submitting, cancelling,
+    selectTask, submit, cancel } = session;
+  const [description, setDescription] = useState("");
+  const running = status === "queued" || status === "running";
+
+  function submitForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void submit(description);
+  }
+
+  return <div className="content">
+    <header className="heading">
+      <h1>修复任务</h1>
+      <p>提交缺陷，在隔离容器内定位、修改并运行测试。</p>
+    </header>
+    <div className="columns">
+      <section className="panel editor" aria-labelledby="new-task">
+        <div className="panel-head">
+          <h2 id="new-task">新建任务</h2>
+          {config?.repo === "shipping-example" && <button
+            className="text-button" type="button" onClick={() => setDescription(config.demoDescription)}>填入示例缺陷</button>}
+        </div>
+        <form onSubmit={submitForm}>
+          <label htmlFor="description">缺陷描述</label>
+          <textarea id="description" value={description} required minLength={5} maxLength={4000}
+            placeholder="说明触发条件、实际结果和预期结果"
+            onChange={(event) => setDescription(event.target.value)} />
+          <div className="editor-foot">
+            <button className="primary" type="submit" disabled={!config || submitting || running || description.trim().length < 5}>
+              {submitting ? "提交中…" : "运行修复"}
+            </button>
+            <span>{description.length} / 4000</span>
+          </div>
+        </form>
+        {error && <p className="inline-error" role="alert">{error}</p>}
+      </section>
+      <section className="panel settings" aria-labelledby="runtime">
+        <div className="panel-head"><h2 id="runtime">执行环境</h2></div>
+        <dl>
+          <div><dt>代码仓库</dt><dd>{config?.repo ?? "连接中…"}</dd></div>
+          <div><dt>Agent</dt><dd>Pi Agent Core</dd></div>
+          <div><dt>沙箱</dt><dd>独立 Docker 容器</dd></div>
+          <div><dt>检索</dt><dd>{config?.retrieval === "enterprise" ? "企业索引" : "本地 ripgrep"}</dd></div>
+          <div><dt>验证命令</dt><dd>{config && <code>{config.verificationCommands.test.join(" ")}</code>}</dd></div>
+        </dl>
+      </section>
+    </div>
+    <div className={task?.result ? "run-panels has-review" : "run-panels"}>
+      {task?.result && <ReviewPanel result={task.result} />}
+      <section className="panel trace" aria-labelledby="trace">
+        <div className="panel-head trace-head">
+          <div><h2 id="trace">执行轨迹</h2>{id && <span className="task-id">任务 {id.slice(0, 8)}</span>}</div>
+          <div className="trace-actions">
+            {status && <span className={`status ${status}`} role="status">{label[status]}</span>}
+            {running && <button className="secondary" type="button" disabled={cancelling} onClick={() => void cancel()}>
+              {cancelling ? "取消中…" : "取消任务"}
+            </button>}
+          </div>
+        </div>
+        {history.length > 0 && <div className="history-select">
+          <label htmlFor="history-task">任务历史</label>
+          <select id="history-task" value={id} onChange={(event) => selectTask(event.target.value)}>
+            <option value="">选择任务</option>
+            {id && !history.some((entry) => entry.id === id) && <option value={id}>{id.slice(0, 8)}</option>}
+            {history.map((entry) => <option key={entry.id} value={entry.id}>
+              {new Date(entry.createdAt).toLocaleString("zh-CN")} · {label[entry.status]} · {entry.description.slice(0, 32)}
+            </option>)}
+          </select>
+        </div>}
+        {reconnecting && <p className="connection" role="status">正在重新连接执行轨迹…</p>}
+        {trace.length ? <ol className="timeline" aria-label="任务记录">{trace.map((event) => (
+          <li key={event.id} className={`event ${event.status ?? ""}`}>
+            <span className="when">{time.format(new Date(event.timestamp))}</span>
+            <span className="kind">{kinds[event.eventType]}</span>
+            {event.detail ? <details open={event.status === "failed" || event.status === "interrupted"}>
+              <summary>{event.title}</summary><pre>{event.detail}</pre>
+            </details> : <span className="event-title">{event.title}</span>}
+          </li>
+        ))}</ol> : <p className="empty">运行任务后，这里会显示工具调用、测试结果和状态变化。</p>}
+      </section>
+    </div>
+  </div>;
+}

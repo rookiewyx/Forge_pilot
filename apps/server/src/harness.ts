@@ -5,9 +5,9 @@ import type { AuthContext, ReviewCard, TaskResult, TaskSpec, TraceEntry, Verific
 import { modelAdapter } from "@forgepilot/plugin-llm-adapter";
 import type { ModelConfig } from "@forgepilot/plugin-llm-adapter";
 import { piAgentLoop } from "@forgepilot/plugin-loop-pi";
+import { enterpriseRetriever } from "@forgepilot/plugin-retriever-enterprise";
 import { localRetriever } from "@forgepilot/plugin-retriever-local";
 import { checked, command, DockerWorkspace, isProtectedPath, sandboxTools } from "@forgepilot/plugin-tools-sandbox";
-import { enterpriseRetriever } from "./enterprise-retriever.ts";
 import type { ProjectPolicy } from "./project-config.ts";
 
 export interface ProjectConfig {

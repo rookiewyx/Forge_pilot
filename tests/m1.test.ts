@@ -8,7 +8,7 @@ import { Context } from "cordis";
 import { demoDescription, requireRepo } from "@forgepilot/core-contracts";
 import { createApp } from "../apps/server/src/app.ts";
 import { parseProjectConfig } from "../apps/server/src/project-config.ts";
-import { enterpriseRetriever } from "../apps/server/src/enterprise-retriever.ts";
+import { enterpriseRetriever } from "@forgepilot/plugin-retriever-enterprise";
 import { isProtectedPath } from "@forgepilot/plugin-tools-sandbox";
 import { createVerificationBreaker } from "../packages/plugin-loop-pi/src/verification-breaker.ts";
 
