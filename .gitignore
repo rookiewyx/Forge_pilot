@@ -1,5 +1,6 @@
 node_modules/
 dist/
 .forgepilot/
+eval/results/
 .env
 *.tsbuildinfo

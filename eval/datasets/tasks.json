@@ -1,0 +1,457 @@
+[
+  {
+    "id": "cb-01",
+    "fixture": "commerce-billing",
+    "category": "cross_module_contract",
+    "difficulty": "easy",
+    "title": "折扣券基点(bps)与结算百分比单位错位",
+    "description": "订单结算模块在使用比例折扣券（kind 为 'rate'）时折扣金额被放大了 100 倍（例如 10% 折扣券直接把整单商品金额扣成 0）。请核对优惠券模块与促销重算模块的费率单位契约并修复，确保比例折扣、封顶上限（maxDiscountCents）和多券叠加计算准确。",
+    "bugMutations": [
+      {
+        "path": "src/promotions.js",
+        "before": "const raw = Math.floor((remainingSubtotal * effect.effectiveRateBps) / 10_000);",
+        "after": "const raw = Math.floor((remainingSubtotal * effect.effectiveRateBps) / 100);"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cb-01.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { createDraftOrder, settleOrderInvoice } from '../src/checkout.js';\n\ntest('oracle cb-01: rate coupon basis points and cap', () => {\n  const draft = createDraftOrder({ orderId: 'O1', regionCode: 'CN-EAST', items: [{ sku: 'S1', unitPriceCents: 20000, quantity: 1, category: 'standard', weightGrams: 500 }] });\n  const inv = settleOrderInvoice(draft, [{ code: 'R15', kind: 'rate', rateBps: 1500, maxDiscountCents: 2500 }, { code: 'F500', kind: 'fixed', amountCents: 500 }], 1700000000000);\n  assert.equal(inv.discountTotalCents, 3000);\n  assert.equal(inv.netMerchandiseCents, 17000);\n});\n"
+    }
+  },
+  {
+    "id": "cb-02",
+    "fixture": "commerce-billing",
+    "category": "large_file_context",
+    "difficulty": "medium",
+    "title": "大文件尾部阶梯免邮阈值误计入商品税额且漏判临界值",
+    "description": "税费与运费策略模块中存在两处免运费判定缺陷：1）订单折后商品净额（netMerchandiseCents）未达免邮门槛，但加上商品税额（merchandiseTaxCents）后超过门槛时，被错误免除了基础运费；2）折后商品净额刚好等于地区 freeShippingThresholdCents 时未免除基础运费。请按税前折后商品净额达标（>= 门槛）判定免基础运费。",
+    "bugMutations": [
+      {
+        "path": "src/tax-and-shipping.js",
+        "before": "const qualifiesFreeBase = isVipMember || netMerchandiseCents >= rule.freeShippingThresholdCents;",
+        "after": "const qualifiesFreeBase = isVipMember || (netMerchandiseCents + merchandiseTaxCents) > rule.freeShippingThresholdCents;"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cb-02.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { createDraftOrder, settleOrderInvoice } from '../src/checkout.js';\n\ntest('oracle cb-02: pre-tax net merchandise threshold and exact boundary', () => {\n  const eu = createDraftOrder({ orderId: 'EU1', regionCode: 'EU-DE', items: [{ sku: 'S1', unitPriceCents: 4500, quantity: 1, category: 'standard', weightGrams: 1000 }] });\n  const euInv = settleOrderInvoice(eu, [], 1700000000000);\n  assert.equal(euInv.shippingFeeCents, 590);\n  assert.equal(euInv.waivedBaseFee, false);\n\n  const cn = createDraftOrder({ orderId: 'CN1', regionCode: 'CN-EAST', items: [{ sku: 'S2', unitPriceCents: 9900, quantity: 1, category: 'standard', weightGrams: 1000 }] });\n  const cnInv = settleOrderInvoice(cn, [], 1700000000000);\n  assert.equal(cnInv.shippingFeeCents, 0);\n  assert.equal(cnInv.waivedBaseFee, true);\n});\n"
+    }
+  },
+  {
+    "id": "cb-03",
+    "fixture": "commerce-billing",
+    "category": "state_machine_edge",
+    "difficulty": "medium",
+    "title": "多次部分退款独立四舍五入导致累计退超实付净额",
+    "description": "当同一商品行（例如数量为 3、券后分摊实付 2900 分或 1000 分）分多次逐件发起部分退款时，当前实现按单次比例独立 Math.round，导致多次累计退款总额超出该行实付净额（或少退 1 分尾差）。请修复部分退款计算，确保任意拆分退款累计不超退，且退完剩余全部数量时精确结清剩余实付净额。",
+    "bugMutations": [
+      {
+        "path": "src/refunds.js",
+        "before": "  const remainingCents = line.netPaidCents - alreadyRefundedCents;\n  if (request.quantity === remainingQty) {\n    return remainingCents;\n  }\n\n  const proportional = Math.floor((line.netPaidCents * (alreadyRefundedQty + request.quantity)) / line.totalQuantity)\n    - alreadyRefundedCents;\n  return Math.max(0, Math.min(remainingCents, proportional));",
+        "after": "  const proportional = Math.round((line.netPaidCents * request.quantity) / line.totalQuantity);\n  return proportional;"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cb-03.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { buildLinePaymentLedger, calculatePartialRefund } from '../src/refunds.js';\n\ntest('oracle cb-03: cumulative partial refunds never exceed netPaidCents and settle exact remainder', () => {\n  for (const net of [1000, 2900, 2902]) {\n    const ledger = buildLinePaymentLedger([{ sku: 'X', unitPriceCents: 1000, quantity: 3 }], net);\n    const history = [];\n    for (let step = 0; step < 3; step += 1) {\n      const refundCents = calculatePartialRefund(ledger, history, { sku: 'X', quantity: 1 });\n      assert.ok(refundCents >= 0);\n      history.push({ sku: 'X', quantity: 1, refundCents });\n    }\n    assert.equal(history.reduce((s, r) => s + r.refundCents, 0), net);\n  }\n});\n"
+    }
+  },
+  {
+    "id": "cb-04",
+    "fixture": "commerce-billing",
+    "category": "state_machine_edge",
+    "difficulty": "easy",
+    "title": "购物车重算订单促销时未清空历史已应用的互斥组与券码",
+    "description": "用户在结账草稿单（draftOrder）上修改时间或重算优惠（多次调用 recalculateOrderPromotions / settleOrderInvoice）时，上一轮已过期促销券锁定的 lockedMutexGroups 和 appliedPromoCodes 残留在草稿对象上，导致同互斥组的新有效券无法生效且 appliedPromoCodes 重复累加。请修复重算时的状态重置。",
+    "bugMutations": [
+      {
+        "path": "src/promotions.js",
+        "before": "  draftOrder.appliedPromoCodes = [];\n  draftOrder.lockedMutexGroups = new Set();",
+        "after": "  draftOrder.appliedPromoCodes = draftOrder.appliedPromoCodes ?? [];\n  draftOrder.lockedMutexGroups = draftOrder.lockedMutexGroups ?? new Set();"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cb-04.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { createDraftOrder, settleOrderInvoice } from '../src/checkout.js';\n\ntest('oracle cb-04: recalculating draft order clears expired mutex lock and applied codes', () => {\n  const draft = createDraftOrder({ orderId: 'O4', regionCode: 'CN-EAST', items: [{ sku: 'S1', unitPriceCents: 15000, quantity: 1, category: 'standard', weightGrams: 500 }] });\n  const coupons = [\n    { code: 'FLASH', kind: 'fixed', amountCents: 3000, mutexGroup: 'M1', expiresAtMs: 1000 },\n    { code: 'DAILY', kind: 'fixed', amountCents: 1000, mutexGroup: 'M1', expiresAtMs: 5000 }\n  ];\n  const first = settleOrderInvoice(draft, coupons, 500);\n  assert.deepEqual(first.appliedPromoCodes, ['FLASH']);\n  const second = settleOrderInvoice(draft, coupons, 2000);\n  assert.deepEqual(second.appliedPromoCodes, ['DAILY']);\n  assert.equal(second.discountTotalCents, 1000);\n});\n"
+    }
+  },
+  {
+    "id": "cb-05",
+    "fixture": "commerce-billing",
+    "category": "aci_editing_hazard",
+    "difficulty": "medium",
+    "title": "售后纯0元赠品补发单被误收运费与偏远地区附加费",
+    "description": "售后补发纯赠品拆单（订单内所有商品均满足 isComplimentaryGift === true 且 unitPriceCents === 0）即使是实体重量商品发往偏远地区（如 CN-REMOTE 或 JP-ISLAND），也应豁免全部运费、超重费、偏远附加费及运费税（waivedBaseFee 为 true）。但若订单内包含非赠品标记的 0 元商品或普通付费商品，仍正常计收运费。请修复运费计算逻辑。",
+    "bugMutations": [
+      {
+        "path": "src/tax-and-shipping.js",
+        "before": "  if (!hasPhysicalItems(items) || isPureComplimentaryGiftOrder(items)) {\n    return { shippingFeeCents: 0, shippingTaxCents: 0, waivedBaseFee: true };\n  }",
+        "after": "  if (!hasPhysicalItems(items)) {\n    return { shippingFeeCents: 0, shippingTaxCents: 0, waivedBaseFee: true };\n  }"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cb-05.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { createDraftOrder, settleOrderInvoice } from '../src/checkout.js';\n\ntest('oracle cb-05: pure complimentary gift order waives remote and carrier shipping', () => {\n  const giftOrder = createDraftOrder({ orderId: 'G1', regionCode: 'JP-ISLAND', items: [{ sku: 'GIFT-1', unitPriceCents: 0, quantity: 2, category: 'gift', weightGrams: 1800, isComplimentaryGift: true }] });\n  const giftInv = settleOrderInvoice(giftOrder, [], 1700000000000);\n  assert.equal(giftInv.shippingFeeCents, 0);\n  assert.equal(giftInv.shippingTaxCents, 0);\n  assert.equal(giftInv.payableTotalCents, 0);\n\n  const nonGiftZero = createDraftOrder({ orderId: 'NG1', regionCode: 'JP-ISLAND', items: [{ sku: 'TRIAL-1', unitPriceCents: 0, quantity: 1, category: 'standard', weightGrams: 500, isComplimentaryGift: false }] });\n  const ngInv = settleOrderInvoice(nonGiftZero, [], 1700000000000);\n  assert.equal(ngInv.shippingFeeCents, 2000);\n});\n"
+    }
+  },
+  {
+    "id": "cb-06",
+    "fixture": "commerce-billing",
+    "category": "aci_editing_hazard",
+    "difficulty": "medium",
+    "title": "应付总额汇总漏扣促销折扣且漏计应税地区运费税",
+    "description": "结账单 settleOrderInvoice 汇总 payableTotalCents 时存在两处错误：既没有扣除优惠折扣（误用了折前商品总额），又漏加了应税地区（如 US-NY / EU-DE）的运费税 shippingTaxCents。请修复 payableTotalCents 计算公式使其严格等于折后商品净额 + 运费 + 总税额。",
+    "bugMutations": [
+      {
+        "path": "src/checkout.js",
+        "before": "const payableTotalCents = promo.netMerchandiseCents + shipping.shippingFeeCents + taxTotalCents;",
+        "after": "const payableTotalCents = draftOrder.merchandiseSubtotalCents + shipping.shippingFeeCents + merchandiseTaxCents;"
+      }
+    ],
+    "extraVisibleFiles": [
+      {
+        "path": "test/regional-snapshot.test.js",
+        "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { createDraftOrder, settleOrderInvoice } from '../src/checkout.js';\n\ntest('US-NY taxable shipping and coupon discount snapshot', () => {\n  const draft = createDraftOrder({ orderId: 'NY-1', regionCode: 'US-NY', items: [{ sku: 'BOOK-1', unitPriceCents: 5000, quantity: 1, category: 'standard', weightGrams: 1000 }] });\n  const inv = settleOrderInvoice(draft, [{ code: 'OFF1000', kind: 'fixed', amountCents: 1000 }], 1700000000000);\n  assert.equal(inv.netMerchandiseCents, 4000);\n  assert.equal(inv.shippingFeeCents, 899);\n  assert.equal(inv.shippingTaxCents, 79);\n  assert.equal(inv.taxTotalCents, 434);\n  assert.equal(inv.payableTotalCents, 5333);\n});\n"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cb-06.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { createDraftOrder, settleOrderInvoice } from '../src/checkout.js';\n\ntest('oracle cb-06: EU-DE payable total includes discount deduction and shipping VAT', () => {\n  const draft = createDraftOrder({ orderId: 'DE-1', regionCode: 'EU-DE', items: [{ sku: 'ITEM', unitPriceCents: 4000, quantity: 1, category: 'standard', weightGrams: 800 }] });\n  const inv = settleOrderInvoice(draft, [{ code: 'C500', kind: 'fixed', amountCents: 500 }], 1700000000000);\n  assert.equal(inv.payableTotalCents, 3500 + 590 + 665 + 112);\n});\n"
+    }
+  },
+  {
+    "id": "gg-01",
+    "fixture": "gateway-guard",
+    "category": "aci_editing_hazard",
+    "difficulty": "medium",
+    "title": "合作伙伴网关管道缺失 Authorization Bearer 回退提取（多相似管道并存）",
+    "description": "在 src/middlewares.js 的四个网关鉴权管道中，仅合作伙伴管道（createPartnerPipeline）需要支持当未传 x-gateway-token 请求头时，从 Authorization 请求头的 'Bearer <token>'（大小写不敏感）回退提取 token；若两者同时存在则优先使用 x-gateway-token。注意：public、internal 和 admin 三个管道严禁接受 Authorization 头回退。",
+    "bugMutations": [
+      {
+        "path": "src/middlewares.js",
+        "before": "export function createPartnerPipeline(config) {\n  return function handlePartner(req) {\n    const headers = normalizeHeaderMap(req.headers);\n    const bearerMatch = headers.authorization?.match(/^Bearer\\s+(\\S+)$/i);\n    const token = headers[\"x-gateway-token\"] || (bearerMatch ? bearerMatch[1] : undefined);",
+        "after": "export function createPartnerPipeline(config) {\n  return function handlePartner(req) {\n    const headers = normalizeHeaderMap(req.headers);\n    const token = headers[\"x-gateway-token\"];"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-gg-01.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { createAdminPipeline, createInternalPipeline, createPartnerPipeline } from '../src/middlewares.js';\n\ntest('oracle gg-01: only partner pipeline falls back to Authorization Bearer header', () => {\n  const partner = createPartnerPipeline({ partnerPrefix: 'pt_', allowedPartners: ['p1'] });\n  const ok = partner({ headers: { Authorization: 'bearer pt_secret', 'X-Partner-Id': 'p1' } });\n  assert.equal(ok.allowed, true);\n  assert.equal(ok.principal, 'p1:pt_secret');\n\n  const internal = createInternalPipeline({ internalPrefix: 'int_' });\n  assert.equal(internal({ headers: { Authorization: 'Bearer int_secret' } }).allowed, false);\n\n  const admin = createAdminPipeline({ adminPrefix: 'adm_' });\n  assert.equal(admin({ headers: { Authorization: 'Bearer adm_secret', 'x-mfa-verified': 'true' } }).allowed, false);\n});\n"
+    }
+  },
+  {
+    "id": "gg-02",
+    "fixture": "gateway-guard",
+    "category": "aci_editing_hazard",
+    "difficulty": "medium",
+    "title": "CRLF 格式策略文件中的 Token 时钟偏移宽限期方向反转",
+    "description": "src/windows-policy.js 中的 verifyTimestampWindow 用于容忍客户端与网关之间的时钟偏差（skewGraceSec）：1）只要当前时间加上宽限期不早于签发时间（nowSec + skewGraceSec >= issuedAtSec）即视为已生效；2）只要当前时间不超过过期时间加上宽限期（nowSec <= expiresAtSec + skewGraceSec）即视为未过期。当前宽限期加减方向写反导致临界有效期内的合法请求被拒绝，请修复。",
+    "bugMutations": [
+      {
+        "path": "src/windows-policy.js",
+        "before": "  if (nowSec + skewGraceSec < issuedAtSec) {\n    return { valid: false, reason: \"token_not_yet_valid\" };\n  }\n  if (nowSec > expiresAtSec + skewGraceSec) {\n    return { valid: false, reason: \"token_expired\" };\n  }",
+        "after": "  if (nowSec - skewGraceSec < issuedAtSec) {\n    return { valid: false, reason: \"token_not_yet_valid\" };\n  }\n  if (nowSec >= expiresAtSec - skewGraceSec) {\n    return { valid: false, reason: \"token_expired\" };\n  }"
+      }
+    ],
+    "crlfPaths": ["src/windows-policy.js"],
+    "oracleTest": {
+      "path": "test/oracle-gg-02.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { verifyTimestampWindow } from '../src/windows-policy.js';\n\ntest('oracle gg-02: clock skew grace window on both issuedAt and expiresAt boundaries', () => {\n  assert.deepEqual(verifyTimestampWindow(1000, 2000, 975, 30), { valid: true, reason: null });\n  assert.deepEqual(verifyTimestampWindow(1000, 2000, 969, 30), { valid: false, reason: 'token_not_yet_valid' });\n  assert.deepEqual(verifyTimestampWindow(1000, 2000, 2030, 30), { valid: true, reason: null });\n  assert.deepEqual(verifyTimestampWindow(1000, 2000, 2031, 30), { valid: false, reason: 'token_expired' });\n});\n"
+    }
+  },
+  {
+    "id": "gg-03",
+    "fixture": "gateway-guard",
+    "category": "state_machine_edge",
+    "difficulty": "easy",
+    "title": "网关路由特异性排序方向错误导致动态参数劫持静态路由",
+    "description": "GatewayRouter 在同时注册了动态参数路由（如 /users/:id）和静态路由（如 /users/profile）或通配路由（/users/*）时，候选路由排序方向写反，导致低特异性的参数/通配路由错误覆盖了静态精确路由。请修复路由匹配优先级排序（静态段 > 参数段 :param > 通配段 *）。",
+    "bugMutations": [
+      {
+        "path": "src/router.js",
+        "before": "return b.route.specificity - a.route.specificity;",
+        "after": "return a.route.specificity - b.route.specificity;"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-gg-03.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { GatewayRouter } from '../src/router.js';\n\ntest('oracle gg-03: static > param > wildcard specificity ordering', () => {\n  const r = new GatewayRouter();\n  r.register('GET', '/v1/*', 'wild');\n  r.register('GET', '/v1/:resource', 'param');\n  r.register('GET', '/v1/health', 'static');\n  assert.equal(r.match('GET', '/v1/health')?.handlerName, 'static');\n  assert.equal(r.match('GET', '/v1/orders')?.handlerName, 'param');\n  assert.equal(r.match('GET', '/v1/orders/123/items')?.handlerName, 'wild');\n});\n"
+    }
+  },
+  {
+    "id": "gg-04",
+    "fixture": "gateway-guard",
+    "category": "concurrency_resource",
+    "difficulty": "easy",
+    "title": "下游异步处理抛错时未释放路由并发计数槽导致永久429",
+    "description": "ConcurrencyLimiter.execute 在下游异步函数 taskFn 抛出异常或返回 rejected Promise 时，没有扣减并清理 inFlight 活跃连接计数。连续几次下游报错后，该路由的并发槽被永久占满，后续正常请求全部触发 429 限流。请确保无论成功还是抛错都对称释放并发配额。",
+    "bugMutations": [
+      {
+        "path": "src/concurrency-limiter.js",
+        "before": "    this.inFlight.set(routeKey, current + 1);\n    try {\n      return await taskFn();\n    } finally {\n      const updated = (this.inFlight.get(routeKey) ?? 1) - 1;\n      if (updated <= 0) {\n        this.inFlight.delete(routeKey);\n      } else {\n        this.inFlight.set(routeKey, updated);\n      }\n    }",
+        "after": "    this.inFlight.set(routeKey, current + 1);\n    const result = await taskFn();\n    const updated = (this.inFlight.get(routeKey) ?? 1) - 1;\n    if (updated <= 0) {\n      this.inFlight.delete(routeKey);\n    } else {\n      this.inFlight.set(routeKey, updated);\n    }\n    return result;"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-gg-04.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { ConcurrencyLimiter } from '../src/concurrency-limiter.js';\n\ntest('oracle gg-04: releases concurrency slot when async handler rejects', async () => {\n  const limiter = new ConcurrencyLimiter(2);\n  for (let i = 0; i < 4; i += 1) {\n    await assert.rejects(() => limiter.execute('pay', async () => { throw new Error('boom'); }), /boom/);\n  }\n  assert.equal(limiter.activeCount('pay'), 0);\n  assert.equal(await limiter.execute('pay', async () => 'recovered'), 'recovered');\n});\n"
+    }
+  },
+  {
+    "id": "gg-05",
+    "fixture": "gateway-guard",
+    "category": "state_machine_edge",
+    "difficulty": "easy",
+    "title": "RBAC 角色权限多继承存在循环引用时发生递归栈溢出",
+    "description": "当企业管理员配置的 RBAC 角色继承图出现环路（例如 roleA 继承 roleB，roleB 又直接或间接继承 roleA）时，resolveRolePermissions 会无限递归直至抛出 Maximum call stack size exceeded。请加入已访问角色环路保护，同时保留正常的权限合并与 deny 剔除规则。",
+    "bugMutations": [
+      {
+        "path": "src/rbac.js",
+        "before": "  function visit(currentId) {\n    if (visited.has(currentId)) return;\n    visited.add(currentId);\n    const def = roleDefinitions[currentId];",
+        "after": "  function visit(currentId) {\n    const def = roleDefinitions[currentId];"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-gg-05.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { resolveRolePermissions } from '../src/rbac.js';\n\ntest('oracle gg-05: handles cyclic role inheritance and deny rules safely', () => {\n  const roles = {\n    ops: { inherits: ['oncall'], allow: ['metrics:read', 'pod:restart'] },\n    oncall: { inherits: ['ops'], allow: ['incident:ack'], deny: ['pod:restart'] }\n  };\n  assert.deepEqual(resolveRolePermissions(roles, 'ops'), ['incident:ack', 'metrics:read']);\n});\n"
+    }
+  },
+  {
+    "id": "gg-06",
+    "fixture": "gateway-guard",
+    "category": "cross_module_contract",
+    "difficulty": "medium",
+    "title": "审计日志脱敏器漏处理混合大小写敏感键名与数组内嵌对象",
+    "description": "redactAuditPayload 存在两处脱敏遗漏：1）敏感字段正则匹配区分了大小写，导致 'Authorization'、'X-Api-Key'、'CLIENT_SECRET' 等大写或驼峰键名明文泄露；2）遇到数组（如 batchRequests: [{ password: '...' }]）时直接原样返回数组而没有递归脱敏数组元素。请一并修复。",
+    "bugMutations": [
+      {
+        "path": "src/redactor.js",
+        "before": "const SENSITIVE_KEY_PATTERN = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|client[_-]?secret|password|access[_-]?token|refresh[_-]?token)$/i;",
+        "after": "const SENSITIVE_KEY_PATTERN = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api_key|client_secret|password|access_token|refresh_token)$/;"
+      },
+      {
+        "path": "src/redactor.js",
+        "before": "  if (Array.isArray(value)) {\n    return value.map((item) => redactAuditPayload(item));\n  }",
+        "after": "  if (Array.isArray(value)) {\n    return value;\n  }"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-gg-06.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { redactAuditPayload } from '../src/redactor.js';\n\ntest('oracle gg-06: redacts case-insensitive keys and objects nested inside arrays', () => {\n  const out = redactAuditPayload({\n    headers: { Authorization: 'Bearer secret12345', 'X-Api-Key': 'k123' },\n    items: [{ CLIENT_SECRET: 'topsecret999', normal: 'ok' }]\n  });\n  assert.equal(out.headers.Authorization, 'Bea***[REDACTED]');\n  assert.equal(out.headers['X-Api-Key'], '[REDACTED]');\n  assert.equal(out.items[0].CLIENT_SECRET, 'top***[REDACTED]');\n  assert.equal(out.items[0].normal, 'ok');\n});\n"
+    }
+  },
+  {
+    "id": "wd-01",
+    "fixture": "workflow-dag",
+    "category": "large_file_context",
+    "difficulty": "medium",
+    "title": "节点 dependsOn 含重复依赖 ID 时入度统计失真误报环路（伴随超长调度日志）",
+    "description": "当工作流节点的 dependsOn 数组中包含重复的父节点 ID（例如 dependsOn: ['extract', 'extract']）时，buildDagGraph 未对依赖去重就直接按原数组长度计算入度，导致拓扑校验误判存在环路并抛出 'Cycle detected in workflow DAG'，同时下游执行入度也无法归零。请在建图阶段对 dependsOn 去重。",
+    "bugMutations": [
+      {
+        "path": "src/topology.js",
+        "before": "const deps = [...new Set(spec.dependsOn ?? [])];",
+        "after": "const deps = [...(spec.dependsOn ?? [])];"
+      }
+    ],
+    "extraVisibleFiles": [
+      {
+        "path": "test/verbose-dag.test.js",
+        "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { executeWorkflowDag } from '../src/scheduler.js';\n\ntest('01 duplicate dependsOn entries should deduplicate without false cycle error', async () => {\n  const res = await executeWorkflowDag([\n    { id: 'extract', run: async () => 10 },\n    { id: 'load', dependsOn: ['extract', 'extract'], run: async ({ extract }) => extract * 2 }\n  ]);\n  assert.equal(res.outputs.load, 20);\n});\n\ntest('02 high-volume scheduler trace diagnostic dump', async () => {\n  for (let i = 0; i < 160; i += 1) {\n    console.log(`[DAG-DIAGNOSTIC-STREAM #${String(i).padStart(3, '0')}] worker_pool=healthy queue_depth=0 checkpoint_lag_ms=1`);\n  }\n  assert.ok(true);\n});\n"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-wd-01.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { executeWorkflowDag } from '../src/scheduler.js';\n\ntest('oracle wd-01: deduplicates repeated dependencies in both cycle check and execution', async () => {\n  const res = await executeWorkflowDag([\n    { id: 'A', run: async () => 'ok' },\n    { id: 'B', dependsOn: ['A', 'A', 'A'], run: async ({ A }) => `${A}!` }\n  ]);\n  assert.equal(res.statuses.B, 'succeeded');\n  assert.equal(res.outputs.B, 'ok!');\n});\n"
+    }
+  },
+  {
+    "id": "wd-02",
+    "fixture": "workflow-dag",
+    "category": "concurrency_resource",
+    "difficulty": "medium",
+    "title": "钻石依赖拓扑中汇聚节点在首个父节点完成时即提前启动",
+    "description": "在 A -> B、A -> C、B -> D、C -> D 的钻石依赖 DAG 中，若 B 比 C 先执行完（例如 C 耗时更长），汇聚节点 D 在首个父节点 B 完成时就被提前推入就绪队列启动，导致 D 读取到的 C 上游输出为 undefined。请确保节点必须等所有声明的父依赖全部完成后才能解锁就绪。",
+    "bugMutations": [
+      {
+        "path": "src/state-tracker.js",
+        "before": "      const required = this.graph.nodes.get(childId).dependsOn.length;\n      if (satisfied.size === required) {\n        newlyReady.push(childId);\n      }",
+        "after": "      if (satisfied.size >= 1) {\n        newlyReady.push(childId);\n      }"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-wd-02.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { executeWorkflowDag } from '../src/scheduler.js';\n\ntest('oracle wd-02: waits for slower branch in asynchronous diamond DAG', async () => {\n  const res = await executeWorkflowDag([\n    { id: 'A', run: async () => 1 },\n    { id: 'fast', dependsOn: ['A'], run: async () => 10 },\n    { id: 'slow', dependsOn: ['A'], run: async () => { await new Promise((r) => setTimeout(r, 30)); return 25; } },\n    { id: 'join', dependsOn: ['fast', 'slow'], run: async ({ fast, slow }) => fast + slow }\n  ]);\n  assert.equal(res.outputs.join, 35);\n});\n"
+    }
+  },
+  {
+    "id": "wd-03",
+    "fixture": "workflow-dag",
+    "category": "state_machine_edge",
+    "difficulty": "medium",
+    "title": "上游节点失败时 skipped 状态只标记了直接子节点而未传播至孙节点",
+    "description": "在 A -> B -> C -> D 多级链路中，当节点 A 执行失败时，状态追踪器只将直接子节点 B 标记为 'skipped'，没有继续递归/队列传播到孙节点 C 和曾孙节点 D，导致深层下游节点状态停留在 'pending' 而未收敛为终态。请修复失败级联跳过传播。",
+    "bugMutations": [
+      {
+        "path": "src/state-tracker.js",
+        "before": "      for (const grandChild of this.graph.dependents.get(targetId)) {\n        if (!this.isTerminal(grandChild)) {\n          queue.push(grandChild);\n        }\n      }",
+        "after": "      /* missing transitive propagation */"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-wd-03.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { executeWorkflowDag } from '../src/scheduler.js';\n\ntest('oracle wd-03: cascades skipped status across multi-hop descendants', async () => {\n  const res = await executeWorkflowDag([\n    { id: 'n1', run: async () => { throw new Error('fail-root'); } },\n    { id: 'n2', dependsOn: ['n1'], run: async () => 1 },\n    { id: 'n3', dependsOn: ['n2'], run: async () => 2 },\n    { id: 'n4', dependsOn: ['n3'], run: async () => 3 }\n  ]);\n  assert.deepEqual(res.statuses, { n1: 'failed', n2: 'skipped', n3: 'skipped', n4: 'skipped' });\n});\n"
+    }
+  },
+  {
+    "id": "wd-04",
+    "fixture": "workflow-dag",
+    "category": "concurrency_resource",
+    "difficulty": "medium",
+    "title": "工作流中途取消时错误把已完成(succeeded/skipped)的终态节点覆写为 cancelled",
+    "description": "当工作流前半部分节点已经成功执行完毕（状态为 'succeeded'），后续慢节点运行期间外部触发 AbortController.abort() 时，cancelUnfinished 错误地将已经处于 'succeeded' 和 'skipped' 终态的节点也改写成了 'cancelled'，导致检查点无法保存已完成节点的成果。请确保仅取消非终态（未完成）节点。",
+    "bugMutations": [
+      {
+        "path": "src/state-tracker.js",
+        "before": "  cancelUnfinished() {\n    for (const id of this.graph.nodes.keys()) {\n      if (!this.isTerminal(id)) {\n        this.status.set(id, \"cancelled\");\n      }\n    }\n  }",
+        "after": "  cancelUnfinished() {\n    for (const id of this.graph.nodes.keys()) {\n      if (this.status.get(id) !== \"failed\") {\n        this.status.set(id, \"cancelled\");\n      }\n    }\n  }"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-wd-04.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { executeWorkflowDag } from '../src/scheduler.js';\n\ntest('oracle wd-04: abort preserves already succeeded and skipped terminal statuses', async () => {\n  const controller = new AbortController();\n  const res = await executeWorkflowDag([\n    { id: 'doneNode', run: async () => 'preserved' },\n    { id: 'slowNode', dependsOn: ['doneNode'], run: async () => {\n      controller.abort();\n      await new Promise((r) => setTimeout(r, 20));\n      return 'late';\n    } },\n    { id: 'pendingNode', dependsOn: ['slowNode'], run: async () => 'never' }\n  ], { signal: controller.signal });\n  assert.equal(res.statuses.doneNode, 'succeeded');\n  assert.equal(res.outputs.doneNode, 'preserved');\n  assert.equal(res.statuses.pendingNode, 'cancelled');\n});\n"
+    }
+  },
+  {
+    "id": "wd-05",
+    "fixture": "workflow-dag",
+    "category": "state_machine_edge",
+    "difficulty": "easy",
+    "title": "指数退避重试器条件边界偏差导致少重试一次且 maxRetries=0 行为异常",
+    "description": "runWithExponentialRetry 的契约是：初次执行失败后最多额外重试 maxRetries 次（例如 maxRetries 为 3 时，持续失败总共应调用 operation 4 次；maxRetries 为 0 时总共调用 1 次不重试）。当前终止条件存在 off-by-one 错误导致少重试了一次，请修复。",
+    "bugMutations": [
+      {
+        "path": "src/retry.js",
+        "before": "if (signal?.aborted || attempt >= maxRetries) {",
+        "after": "if (signal?.aborted || attempt >= maxRetries - 1) {"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-wd-05.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { runWithExponentialRetry } from '../src/retry.js';\n\ntest('oracle wd-05: exact retry attempt count for maxRetries=0 and maxRetries=3', async () => {\n  let calls0 = 0;\n  await assert.rejects(() => runWithExponentialRetry(async () => { calls0 += 1; throw new Error('e0'); }, { maxRetries: 0, baseDelayMs: 1 }));\n  assert.equal(calls0, 1);\n\n  let calls3 = 0;\n  await assert.rejects(() => runWithExponentialRetry(async () => { calls3 += 1; throw new Error('e3'); }, { maxRetries: 3, baseDelayMs: 1 }));\n  assert.equal(calls3, 4);\n});\n"
+    }
+  },
+  {
+    "id": "wd-06",
+    "fixture": "workflow-dag",
+    "category": "cross_module_contract",
+    "difficulty": "hard",
+    "title": "跨检查点导出与调度恢复两处真值判断导致输出为 0 / false / 空串的已完成节点被重跑",
+    "description": "当工作流某节点成功执行但返回值为合法假值（如数字 0、布尔 false 或空字符串 ''）时，检查点导出（checkpoint.js）与调度器恢复（scheduler.js）均错误使用了真值判断，导致恢复执行时丢失该节点结果并重复重跑该节点。请检查检查点导出与恢复全链路，按属性存在性准确保存和恢复任意合法返回值。",
+    "bugMutations": [
+      {
+        "path": "src/checkpoint.js",
+        "before": "if (status === \"succeeded\" && Object.hasOwn(executionSummary.outputs, nodeId)) {",
+        "after": "if (status === \"succeeded\" && executionSummary.outputs[nodeId]) {"
+      },
+      {
+        "path": "src/scheduler.js",
+        "before": "      if (graph.nodes.has(nodeId)) {\n        tracker.markSucceeded(nodeId, savedOutput);\n      }",
+        "after": "      if (graph.nodes.has(nodeId) && savedOutput) {\n        tracker.markSucceeded(nodeId, savedOutput);\n      }"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-wd-06.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { exportSucceededCheckpoint, parseCheckpointCompletedMap } from '../src/checkpoint.js';\nimport { executeWorkflowDag } from '../src/scheduler.js';\n\ntest('oracle wd-06: preserves falsy 0, false, and empty-string outputs across checkpoint export and resume', async () => {\n  let zeroRuns = 0;\n  let falseRuns = 0;\n  const first = await executeWorkflowDag([\n    { id: 'z', run: async () => { zeroRuns += 1; return 0; } },\n    { id: 'f', run: async () => { falseRuns += 1; return false; } },\n    { id: 'tail', dependsOn: ['z', 'f'], run: async () => { throw new Error('stop'); } }\n  ]);\n  const ckpt = exportSucceededCheckpoint(first);\n  const second = await executeWorkflowDag([\n    { id: 'z', run: async () => { zeroRuns += 1; return 99; } },\n    { id: 'f', run: async () => { falseRuns += 1; return true; } },\n    { id: 'tail', dependsOn: ['z', 'f'], run: async ({ z, f }) => `${z}:${f}` }\n  ], { initialCompleted: parseCheckpointCompletedMap(ckpt) });\n  assert.equal(zeroRuns, 1);\n  assert.equal(falseRuns, 1);\n  assert.equal(second.outputs.tail, '0:false');\n});\n"
+    }
+  },
+  {
+    "id": "oc-01",
+    "fixture": "oss-commander",
+    "category": "oss_historical_bug",
+    "difficulty": "medium",
+    "title": "Commander 选项参数与位置参数传入负数时被误判为未知短选项 Flag",
+    "description": "命令行解析器 Command.parse 在解析形如 ['--offset', '-5', '-10'] 或变长参数 ['--coords', '-3.5', '4.2'] 时，把负整数和负小数（如 -5、-3.5）当成了以 '-' 开头的新选项 Flag，导致报错 argument missing 或 unknown option '-10'。请修复选项取值、变长取值以及位置参数对负数字面量的识别，同时保持 '-v' 等非数字未知选项正常报错。",
+    "ossReference": "commander.js historical negative numeric option & operand parsing edge case",
+    "bugMutations": [
+      {
+        "path": "src/command.js",
+        "before": "if (peek.startsWith(\"-\") && !looksLikeNegativeNumber(peek)) break;",
+        "after": "if (peek.startsWith(\"-\")) break;"
+      },
+      {
+        "path": "src/command.js",
+        "before": "const nextIsFlag = nextToken !== undefined && nextToken.startsWith(\"-\") && !looksLikeNegativeNumber(nextToken);",
+        "after": "const nextIsFlag = nextToken !== undefined && nextToken.startsWith(\"-\");"
+      },
+      {
+        "path": "src/command.js",
+        "before": "if (token.startsWith(\"-\") && token !== \"-\" && !looksLikeNegativeNumber(token)) {",
+        "after": "if (token.startsWith(\"-\") && token !== \"-\") {"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-oc-01.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { Command } from '../src/command.js';\n\ntest('oracle oc-01: parses negative integers and decimals as option values, variadic values, and positional args', () => {\n  const cmd = new Command('calc')\n    .option('-o, --offset <n>', 'offset', Number)\n    .option('-c, --coords <nums...>', 'coords', (v) => Number(v));\n  cmd.parse(['-100', '--offset', '-15', '-c', '-3.5', '2.5']);\n  assert.deepEqual(cmd.opts(), { offset: -15, coords: [-3.5, 2.5] });\n  assert.deepEqual(cmd.args, ['-100']);\n  assert.throws(() => new Command().parse(['-z']), /unknown option '-z'/);\n});\n"
+    }
+  },
+  {
+    "id": "oc-02",
+    "fixture": "oss-commander",
+    "category": "oss_historical_bug",
+    "difficulty": "medium",
+    "title": "Commander 变长数组选项(variadic)显式传参时未覆盖默认值数组而是拼接在尾部",
+    "description": "当 variadic 选项配置了默认数组（例如 .option('-t, --tag <tags...>', 'tags', ['latest'])）时：若命令行未传 -t 应保留默认值 ['latest']；但若命令行显式传入了 '-t v1 v2'（或多次传 '-t v1 -t v2'），命令行传入的值应整体替换初始默认数组得到 ['v1', 'v2']，而不是在默认数组后追加成 ['latest', 'v1', 'v2']。请修复 _recordOptionValue 中的来源判断。",
+    "ossReference": "commander.js historical variadic option default value concatenation bug",
+    "bugMutations": [
+      {
+        "path": "src/command.js",
+        "before": "    if (opt.variadic) {\n      if (previousSource !== \"cli\" || !Array.isArray(this._optionValues[attr])) {\n        this._optionValues[attr] = [parsed];\n      } else {\n        this._optionValues[attr].push(parsed);\n      }\n    }",
+        "after": "    if (opt.variadic) {\n      if (!Array.isArray(this._optionValues[attr])) {\n        this._optionValues[attr] = [parsed];\n      } else {\n        this._optionValues[attr].push(parsed);\n      }\n    }"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-oc-02.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { Command } from '../src/command.js';\n\ntest('oracle oc-02: explicit CLI variadic arguments replace default array while accumulating multiple CLI flags', () => {\n  const c1 = new Command().option('-t, --tag <tags...>', 'tags', ['latest']);\n  c1.parse([]);\n  assert.deepEqual(c1.opts().tag, ['latest']);\n\n  const c2 = new Command().option('-t, --tag <tags...>', 'tags', ['latest']);\n  c2.parse(['-t', 'v1', 'v2']);\n  assert.deepEqual(c2.opts().tag, ['v1', 'v2']);\n\n  const c3 = new Command().option('-t, --tag <tags...>', 'tags', ['latest']);\n  c3.parse(['-t', 'v1', '-t', 'v2']);\n  assert.deepEqual(c3.opts().tag, ['v1', 'v2']);\n});\n"
+    }
+  },
+  {
+    "id": "od-01",
+    "fixture": "oss-dayjs",
+    "category": "oss_historical_bug",
+    "difficulty": "medium",
+    "title": "Dayjs 月末日期加减月份与年份时发生跨月溢出（如 1月31日加1个月变成3月3日）",
+    "description": "Dayjs.add / subtract 在对月末日期执行月份或年份加减时（例如 2026-01-31 加 1 个月、2024-02-29 闰年加 1 年、2026-03-31 减 1 个月），直接调用了原生 Date.setUTCMonth，导致目标月天数不足时向下一个月溢出（2026-01-31 + 1 month 变成了 2026-03-03 而非 2026-02-28）。请按目标年月真实最大天数钳制日期。",
+    "ossReference": "Day.js end-of-month clamping in add/subtract month & year",
+    "bugMutations": [
+      {
+        "path": "src/dayjs.js",
+        "before": "      const originalDay = this.date();\n      const totalMonths = this.year() * 12 + this.month() + monthDelta;\n      const targetYear = Math.floor(totalMonths / 12);\n      const targetMonth = ((totalMonths % 12) + 12) % 12;\n      const clampedDay = Math.min(originalDay, daysInMonth(targetYear, targetMonth));\n\n      const next = new Date(this.$d.getTime());\n      next.setUTCFullYear(targetYear, targetMonth, clampedDay);\n      return new Dayjs(next);",
+        "after": "      const next = new Date(this.$d.getTime());\n      next.setUTCMonth(next.getUTCMonth() + monthDelta);\n      return new Dayjs(next);"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-od-01.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { dayjs } from '../src/dayjs.js';\n\ntest('oracle od-01: clamps end-of-month dates when adding or subtracting months and years', () => {\n  assert.equal(dayjs('2026-01-31T00:00:00.000Z').add(1, 'month').formatIsoDate(), '2026-02-28');\n  assert.equal(dayjs('2024-01-31T00:00:00.000Z').add(1, 'month').formatIsoDate(), '2024-02-29');\n  assert.equal(dayjs('2024-02-29T00:00:00.000Z').add(1, 'year').formatIsoDate(), '2025-02-28');\n  assert.equal(dayjs('2026-03-31T00:00:00.000Z').subtract(1, 'month').formatIsoDate(), '2026-02-28');\n});\n"
+    }
+  },
+  {
+    "id": "od-02",
+    "fixture": "oss-dayjs",
+    "category": "oss_historical_bug",
+    "difficulty": "hard",
+    "title": "Dayjs 月份差值 diff('month') 误按固定30天折算导致2月与跨年边界失真",
+    "description": "src/utils.js 中的 monthDiff 目前粗暴按固定 30 天毫秒数相除计算月份差，导致平年 2 月（28天）满整月时（如 2026-03-10.diff('2026-02-10', 'month')）算出来只有 0.933 个月，取整后变成了 0 个月；同时 31 天大月与跨年浮点月差也不满足锚点插值与正负对称性（a.diff(b, 'month', true) === -b.diff(a, 'month', true)）。请使用基于日历整月锚点（add(wholeMonths, 'month')）与相邻月区间线性插值实现精确的 monthDiff。",
+    "ossReference": "Day.js calendar anchor-based monthDiff calculation",
+    "bugMutations": [
+      {
+        "path": "src/utils.js",
+        "before": "export function monthDiff(a, b) {\n  if (a.valueOf() < b.valueOf()) return -monthDiff(b, a);\n  const wholeMonthDiff = ((b.year() - a.year()) * 12) + (b.month() - a.month());\n  const anchor = a.add(wholeMonthDiff, \"month\");\n  const c = b.valueOf() - anchor.valueOf() < 0;\n  const anchor2 = a.add(wholeMonthDiff + (c ? -1 : 1), \"month\");\n  const result = -(wholeMonthDiff + ((b.valueOf() - anchor.valueOf()) / (c\n    ? (anchor.valueOf() - anchor2.valueOf())\n    : (anchor2.valueOf() - anchor.valueOf()))));\n  return result === 0 ? 0 : result;\n}",
+        "after": "export function monthDiff(a, b) {\n  return (a.valueOf() - b.valueOf()) / (30 * 864e5);\n}"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-od-02.test.js",
+      "content": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { dayjs } from '../src/dayjs.js';\n\ntest('oracle od-02: exact calendar monthDiff across February, 31-day months, and negative symmetry', () => {\n  const feb = dayjs('2026-02-10T00:00:00.000Z');\n  const mar = dayjs('2026-03-10T00:00:00.000Z');\n  assert.equal(mar.diff(feb, 'month'), 1);\n  assert.equal(feb.diff(mar, 'month'), -1);\n\n  const apr1 = dayjs('2026-04-01T00:00:00.000Z');\n  const feb15 = dayjs('2026-02-15T00:00:00.000Z');\n  const forward = apr1.diff(feb15, 'month', true);\n  const backward = feb15.diff(apr1, 'month', true);\n  assert.ok(Math.abs(forward - 1.5) < 1e-9);\n  assert.ok(Math.abs(forward + backward) < 1e-9);\n});\n"
+    }
+  }
+]

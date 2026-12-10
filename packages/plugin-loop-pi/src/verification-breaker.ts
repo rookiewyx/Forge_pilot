@@ -14,6 +14,7 @@ export function createVerificationBreaker(limit: number) {
       .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
       .replace(/^.*(?:duration_ms|# duration|\btime elapsed\b).*$/gim, "")
       .replace(/\b\d{4}-\d{2}-\d{2}T[\d:.]+Z?\b/g, "<timestamp>")
+      .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds)\b/gi, "<duration>")
       .replace(/:\d+:\d+\b/g, ":<location>")
       .replace(/\s+/g, " ").trim();
     const fingerprint = createHash("sha256").update(`${result.exitCode}: ${normalized}`).digest("hex");

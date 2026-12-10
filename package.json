@@ -12,6 +12,9 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/m1.test.ts",
     "test:docker": "node --test tests/docker.test.ts",
+    "eval": "node --env-file-if-exists=.env eval/src/run-benchmark.ts",
+    "eval:validate": "node eval/src/run-benchmark.ts --validate-dataset",
+    "eval:smoke": "node eval/src/run-benchmark.ts --smoke",
     "sandbox:build": "docker build -f docker/sandbox-worker.Dockerfile -t forgepilot-sandbox:m1 ."
   },
   "devDependencies": {

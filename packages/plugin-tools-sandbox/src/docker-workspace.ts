@@ -60,14 +60,14 @@ export class DockerWorkspace {
     return JSON.parse(await this.invoke("search", { query }));
   }
 
-  async verify(args: VerificationCommand): Promise<VerificationResult> {
+  async verify(args: VerificationCommand, rawTailLimit?: number): Promise<VerificationResult> {
     const start = performance.now();
     const result = await command("docker", [
       "exec", this.name, ...args,
     ], this.signal);
     return {
       exitCode: result.exitCode,
-      summary: summarizeOutput(result.output),
+      summary: rawTailLimit ? result.output.trim().slice(-rawTailLimit) : summarizeOutput(result.output),
       durationMs: Math.round(performance.now() - start),
     };
   }

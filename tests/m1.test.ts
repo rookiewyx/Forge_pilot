@@ -99,9 +99,9 @@ test("legacy JSONL and a torn last write keep valid history, with running work m
 test("verification breaker ignores timing and stack locations, and resets on success", () => {
   const shouldStop = createVerificationBreaker(3);
   const result = (code: number, output: string) => ({ exitCode: code, durationMs: 4, summary: output });
-  assert.equal(shouldStop(result(1, "AssertionError\napp.js:3:9\nduration_ms: 0.99")), false);
-  assert.equal(shouldStop(result(1, "AssertionError\napp.js:4:9\nduration_ms: 0.10")), false);
-  assert.equal(shouldStop(result(1, "AssertionError\napp.js:4:6\nduration_ms: 0.21")), true);
+  assert.equal(shouldStop(result(1, "✖ test case (1.934ms)\nAssertionError\napp.js:3:9\nduration_ms: 0.99")), false);
+  assert.equal(shouldStop(result(1, "✖ test case (0.421ms)\nAssertionError\napp.js:4:9\nduration_ms: 0.10")), false);
+  assert.equal(shouldStop(result(1, "✖ test case (2.105ms)\nAssertionError\napp.js:4:6\nduration_ms: 0.21")), true);
   assert.equal(shouldStop(result(0, "pass")), false);
   assert.equal(shouldStop(result(1, "AssertionError\napp.js:4:6")), false);
 });

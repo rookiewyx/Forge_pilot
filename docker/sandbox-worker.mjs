@@ -128,7 +128,9 @@ if (operation === "list") {
   const path = await checkedFile(request.path);
   const original = await readFile(path, "utf8");
   if (original.includes("\0") || original.includes("\ufffd")) throw new Error("Expected a UTF-8 source file");
-  if (original.length === 0) {
+  if (request.raw) {
+    process.stdout.write(original.slice(0, 4_000));
+  } else if (original.length === 0) {
     process.stdout.write(`[文件: ${request.path} | 空文件 (0 行)]`);
   } else {
     const rawLines = original.replace(/\r\n/g, "\n").split("\n");
@@ -161,29 +163,37 @@ if (operation === "list") {
   const path = await checkedFile(request.path);
   const original = await readFile(path, "utf8");
   if (original.includes("\0") || original.includes("\ufffd")) throw new Error("Expected a UTF-8 source file");
-  let needle = request.before;
-  let replacement = request.after;
-  let matches = findOccurrences(original, needle);
-  if (matches.length === 0 && original.includes("\r\n") && !needle.includes("\r\n")) {
-    const crlfNeedle = needle.replace(/\n/g, "\r\n");
-    const crlfMatches = findOccurrences(original, crlfNeedle);
-    if (crlfMatches.length > 0) {
-      needle = crlfNeedle;
-      replacement = replacement.replace(/\r?\n/g, "\r\n");
-      matches = crlfMatches;
+  if (request.raw) {
+    const start = original.indexOf(request.before);
+    if (start < 0 || original.indexOf(request.before, start + 1) !== -1) {
+      throw new Error("Expected exactly one occurrence of the text to replace");
     }
+    await writeFile(path, original.slice(0, start) + request.after + original.slice(start + request.before.length), "utf8");
+  } else {
+    let needle = request.before;
+    let replacement = request.after;
+    let matches = findOccurrences(original, needle);
+    if (matches.length === 0 && original.includes("\r\n") && !needle.includes("\r\n")) {
+      const crlfNeedle = needle.replace(/\n/g, "\r\n");
+      const crlfMatches = findOccurrences(original, crlfNeedle);
+      if (crlfMatches.length > 0) {
+        needle = crlfNeedle;
+        replacement = replacement.replace(/\r?\n/g, "\r\n");
+        matches = crlfMatches;
+      }
+    }
+    if (matches.length === 0) {
+      throw new Error(`未在 ${request.path} 中找到匹配的 before 原文（0 处匹配）。请先调用 read_file 核对最新源码与缩进，注意不要包含行号前缀（如 "1 | "）。`);
+    }
+    if (matches.length > 1) {
+      const lineNumbers = matches.slice(0, 5).map((idx) => original.slice(0, idx).split("\n").length);
+      const suffix = matches.length > 5 ? " 等" : "";
+      throw new Error(`目标文本在 ${request.path} 中匹配到 ${matches.length} 处（位于第 ${lineNumbers.join(", ")}${suffix} 行），无法唯一替换。请在 before 中补充上下文行使其唯一。`);
+    }
+    const start = matches[0];
+    const updated = original.slice(0, start) + replacement + original.slice(start + needle.length);
+    await writeFile(path, updated, "utf8");
   }
-  if (matches.length === 0) {
-    throw new Error(`未在 ${request.path} 中找到匹配的 before 原文（0 处匹配）。请先调用 read_file 核对最新源码与缩进，注意不要包含行号前缀（如 "1 | "）。`);
-  }
-  if (matches.length > 1) {
-    const lineNumbers = matches.slice(0, 5).map((idx) => original.slice(0, idx).split("\n").length);
-    const suffix = matches.length > 5 ? " 等" : "";
-    throw new Error(`目标文本在 ${request.path} 中匹配到 ${matches.length} 处（位于第 ${lineNumbers.join(", ")}${suffix} 行），无法唯一替换。请在 before 中补充上下文行使其唯一。`);
-  }
-  const start = matches[0];
-  const updated = original.slice(0, start) + replacement + original.slice(start + needle.length);
-  await writeFile(path, updated, "utf8");
 } else {
   throw new Error("Unknown workspace operation");
 }
