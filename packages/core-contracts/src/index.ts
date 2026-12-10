@@ -38,12 +38,19 @@ export type VerificationCommand = readonly [string, ...string[]];
 export type VerificationCommands = Readonly<Partial<Record<VerificationKind, VerificationCommand>>>
   & { readonly test: VerificationCommand };
 
+export interface ReadFileRange {
+  readonly startLine?: number;
+  readonly endLine?: number;
+}
+
 export interface IRetrieverService {
   searchCode(repo: string, query: string, auth: AuthContext): Promise<CodeHit[]>;
 }
 
 export interface IToolExecutorService {
-  readFile(repo: string, path: string, auth: AuthContext): Promise<string>;
+  readonly verificationKinds?: readonly VerificationKind[];
+  listFiles?(repo: string, auth: AuthContext, directory?: string): Promise<string[]>;
+  readFile(repo: string, path: string, auth: AuthContext, range?: ReadFileRange): Promise<string>;
   applyPatch(repo: string, path: string, before: string, after: string, auth: AuthContext): Promise<void>;
   runVerification(repo: string, auth: AuthContext, kind?: VerificationKind): Promise<VerificationResult>;
 }
@@ -121,8 +128,15 @@ export interface TaskSummary extends TaskSpec {
 
 export const demoDescription = "满 100 元应免运费，但订单金额刚好为 100 元时仍被收取 12 元。请恢复免运费规则并运行回归测试。";
 
+export function requireAllowedRepo(auth: AuthContext, repo: string): void {
+  if (!auth.allowedRepos.includes(repo)) {
+    throw new Error("当前任务没有目标仓库的访问权限");
+  }
+}
+
 export function requireRepo(auth: AuthContext, workspaceRepo: string, repo: string): void {
-  if (repo !== workspaceRepo || !auth.allowedRepos.includes(repo)) {
+  requireAllowedRepo(auth, repo);
+  if (repo !== workspaceRepo) {
     throw new Error("当前任务没有目标仓库的访问权限");
   }
 }

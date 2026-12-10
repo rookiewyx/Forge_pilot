@@ -50,17 +50,22 @@ function demoStream(model: Parameters<ForgeModel["stream"]>[0], context: Transcr
 }
 
 export function modelAdapter(ctx: Context, { config }: { config: ModelConfig | null }): void {
+  const baseUrl = config?.baseURL ?? "http://127.0.0.1";
+  const isOfficialOpenAI = /(^|\.)api\.openai\.com$/i.test(new URL(baseUrl).hostname);
   const model: ForgeModel["model"] = {
     id: config?.id ?? "shipping-demo",
     name: config?.id ?? "运费缺陷演示",
     provider: "forgepilot",
     api: "openai-completions",
-    baseUrl: config?.baseURL ?? "http://127.0.0.1",
+    baseUrl,
     reasoning: false,
     input: ["text"],
     cost,
-    contextWindow: 32_768,
+    contextWindow: 65_536,
     maxTokens: 4_096,
+    ...(isOfficialOpenAI ? {} : {
+      compat: { supportsStore: false, maxTokensField: "max_tokens" },
+    }),
   };
   if (!config) {
     ctx.set("forgeModel", { model, stream: demoStream } satisfies ForgeModel);

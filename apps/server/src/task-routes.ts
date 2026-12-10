@@ -17,7 +17,7 @@ export function registerTaskRoutes(app: FastifyInstance, tasks: TaskService, dem
       return reply.code(422).send({ message: "演示模式只执行内置运费缺陷。请使用示例描述或配置主模型。" });
     }
     const id = tasks.submit(parsed.data.description);
-    if (!id) return reply.code(429).send({ message: "当前有两个任务正在运行，请稍后重试" });
+    if (!id) return reply.code(429).send({ message: "任务等待队列已满，请稍后重试" });
     return reply.code(202).send({ id });
   });
 

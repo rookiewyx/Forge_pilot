@@ -75,6 +75,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: .85em; backgro
 .status.succeeded { color: #146045; background: #e4f6ee; }
 .status.failed { color: #9b2833; background: #fff0f1; }
 .status.cancelled, .status.interrupted { color: #505d70; background: #eef1f6; }
+.telemetry-pill { font-size: .78rem; font-variant-numeric: tabular-nums; color: #3f5270; background: #edf2fa; padding: 2px 7px; border-radius: 5px; }
+.failure-banner { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; background: #fff0f1; border: 1px solid #f5c2c7; color: #842029; font-size: .875rem; line-height: 1.5; }
 .inline-error, .connection { margin-top: 12px; font-size: .875rem; color: #9b2833; }
 .empty { border: 1px dashed #c7d2e4; background: #f8fafd; border-radius: 8px;
   padding: 26px 12px; text-align: center; color: var(--muted); line-height: 1.55; }

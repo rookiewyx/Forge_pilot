@@ -17,6 +17,9 @@ export function TaskMode({ session }: { session: ReturnType<typeof useTaskSessio
     selectTask, submit, cancel } = session;
   const [description, setDescription] = useState("");
   const running = status === "queued" || status === "running";
+  const stepsUsed = trace.reduce((max, event) => Math.max(max, event.step ?? 0), 0);
+  const tokensUsed = trace.reduce((sum, event) => sum + (event.eventType === "model_response" ? event.totalTokens ?? 0 : 0), 0);
+  const commands = config?.verificationCommands;
 
   function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -56,7 +59,9 @@ export function TaskMode({ session }: { session: ReturnType<typeof useTaskSessio
           <div><dt>Agent</dt><dd>Pi Agent Core</dd></div>
           <div><dt>沙箱</dt><dd>独立 Docker 容器</dd></div>
           <div><dt>检索</dt><dd>{config?.retrieval === "enterprise" ? "企业索引" : "本地 ripgrep"}</dd></div>
-          <div><dt>验证命令</dt><dd>{config && <code>{config.verificationCommands.test.join(" ")}</code>}</dd></div>
+          {commands?.build && <div><dt>构建命令</dt><dd><code>{commands.build.join(" ")}</code></dd></div>}
+          <div><dt>测试命令</dt><dd>{commands && <code>{commands.test.join(" ")}</code>}</dd></div>
+          {commands?.lint && <div><dt>静态检查</dt><dd><code>{commands.lint.join(" ")}</code></dd></div>}
         </dl>
       </section>
     </div>
@@ -64,7 +69,12 @@ export function TaskMode({ session }: { session: ReturnType<typeof useTaskSessio
       {task?.result && <ReviewPanel result={task.result} />}
       <section className="panel trace" aria-labelledby="trace">
         <div className="panel-head trace-head">
-          <div><h2 id="trace">执行轨迹</h2>{id && <span className="task-id">任务 {id.slice(0, 8)}</span>}</div>
+          <div>
+            <h2 id="trace">执行轨迹</h2>
+            {id && <span className="task-id">任务 {id.slice(0, 8)}</span>}
+            {stepsUsed > 0 && <span className="telemetry-pill">步数 {stepsUsed}</span>}
+            {tokensUsed > 0 && <span className="telemetry-pill">{tokensUsed.toLocaleString("zh-CN")} tokens</span>}
+          </div>
           <div className="trace-actions">
             {status && <span className={`status ${status}`} role="status">{label[status]}</span>}
             {running && <button className="secondary" type="button" disabled={cancelling} onClick={() => void cancel()}>
@@ -82,6 +92,11 @@ export function TaskMode({ session }: { session: ReturnType<typeof useTaskSessio
             </option>)}
           </select>
         </div>}
+        {task?.failure && (status === "failed" || status === "interrupted") && (
+          <div className="failure-banner" role="alert">
+            <strong>{status === "interrupted" ? "任务已中断：" : "失败原因："}</strong>{task.failure}
+          </div>
+        )}
         {reconnecting && <p className="connection" role="status">正在重新连接执行轨迹…</p>}
         {trace.length ? <ol className="timeline" aria-label="任务记录">{trace.map((event) => (
           <li key={event.id} className={`event ${event.status ?? ""}`}>

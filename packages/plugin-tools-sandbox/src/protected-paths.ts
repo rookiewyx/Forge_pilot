@@ -10,13 +10,21 @@ export function isProtectedPath(path: string, patterns: readonly string[]): bool
   });
 }
 
+export function assertWorkspacePath(path: string, allowEmpty = false): void {
+  if (allowEmpty && (!path || path === ".")) return;
+  const trimmed = allowEmpty ? path.replace(/^\/+|\/+$/g, "") : path;
+  if (allowEmpty && !trimmed) return;
+  if (trimmed.split("/").some((part) => !part || part === "." || part === ".." || part === ".git") ||
+      /[\\:\u0000-\u001f]/.test(trimmed)) {
+    throw new Error("需要合法的仓库相对路径");
+  }
+}
+
 export function assertPatchAllowed(path: string, before: string, after: string, protectedPaths: readonly string[]): void {
   if (!before || before.length > 8_000 || after.length > 8_000 || before === after) {
     throw new Error("替换必须包含不同的原文和新文本，且各不超过 8000 字符");
   }
-  if (path.split("/").some((part) => !part || part === "." || part === "..") || /[\\:\u0000-\u001f]/.test(path)) {
-    throw new Error("需要合法的仓库相对路径");
-  }
+  assertWorkspacePath(path, false);
   if (isProtectedPath(path, protectedPaths)) {
     throw new Error("修复任务禁止修改测试和测试入口配置");
   }

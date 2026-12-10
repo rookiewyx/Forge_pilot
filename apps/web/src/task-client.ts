@@ -8,7 +8,7 @@ export interface WorkbenchConfig {
   verificationCommands: VerificationCommands;
 }
 
-type TaskDetails = TaskSummary & { result?: TaskResult };
+export type TaskDetails = TaskSummary & { result?: TaskResult; failure?: string };
 const taskPath = (id: string) => `/api/tasks/${encodeURIComponent(id)}`;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -30,10 +30,14 @@ export const taskClient = {
     onEvent: (event: TraceEvent) => void;
     onReconnecting: (reconnecting: boolean) => void;
   }): () => void {
+    let closed = false;
     const stream = new EventSource(taskPath(id) + "/events");
-    stream.onopen = () => callbacks.onReconnecting(false);
-    stream.onerror = () => callbacks.onReconnecting(true);
-    stream.onmessage = (message) => callbacks.onEvent(JSON.parse(message.data) as TraceEvent);
-    return () => stream.close();
+    stream.onopen = () => { if (!closed) callbacks.onReconnecting(false); };
+    stream.onerror = () => { if (!closed) callbacks.onReconnecting(true); };
+    stream.onmessage = (message) => { if (!closed) callbacks.onEvent(JSON.parse(message.data) as TraceEvent); };
+    return () => {
+      closed = true;
+      stream.close();
+    };
   },
 };

@@ -3,6 +3,16 @@ import { createReadStream } from "node:fs";
 import type { CodeHit, VerificationCommand, VerificationResult } from "@forgepilot/core-contracts";
 import { checked, command } from "./command.ts";
 
+export function summarizeOutput(raw: string, maxChars = 8_000): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const headBudget = Math.floor(maxChars * 0.45);
+  const markerReserve = 64;
+  const tailBudget = Math.max(1, maxChars - headBudget - markerReserve);
+  const omitted = trimmed.length - headBudget - tailBudget;
+  return `${trimmed.slice(0, headBudget)}\n... [已省略中间 ${omitted} 字符日志] ...\n${trimmed.slice(-tailBudget)}`;
+}
+
 export class DockerWorkspace {
   readonly name = `forgepilot-m1-${randomUUID()}`;
   readonly repo: string;
@@ -36,10 +46,14 @@ export class DockerWorkspace {
     }
   }
 
-  async invoke(operation: "search" | "read" | "replace", input: object): Promise<string> {
+  async invoke(operation: "list" | "search" | "read" | "replace", input: object): Promise<string> {
     return checked(await command("docker", [
       "exec", "-i", this.name, "node", "/opt/forgepilot/worker.mjs", operation,
     ], this.signal, JSON.stringify(input)), "沙箱工具执行失败");
+  }
+
+  async list(directory?: string): Promise<string[]> {
+    return JSON.parse(await this.invoke("list", { directory }));
   }
 
   async search(query: string): Promise<CodeHit[]> {
@@ -51,7 +65,11 @@ export class DockerWorkspace {
     const result = await command("docker", [
       "exec", this.name, ...args,
     ], this.signal);
-    return { exitCode: result.exitCode, summary: result.output.trim().slice(-8_000), durationMs: Math.round(performance.now() - start) };
+    return {
+      exitCode: result.exitCode,
+      summary: summarizeOutput(result.output),
+      durationMs: Math.round(performance.now() - start),
+    };
   }
 
   async diff(): Promise<string> {

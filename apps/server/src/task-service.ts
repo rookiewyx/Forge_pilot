@@ -5,12 +5,14 @@ import type { TaskRun } from "./harness.ts";
 import { taskSpecSchema, traceEvent } from "./trace-store.ts";
 import type { TraceStore } from "./trace-store.ts";
 
-interface TaskServiceOptions {
+export interface TaskServiceOptions {
   repo: string;
   auth: AuthContext;
   store: TraceStore;
   run: (input: TaskRun) => Promise<TaskResult>;
   reportError: (error: unknown) => void;
+  maxConcurrent?: number;
+  maxQueued?: number;
 }
 
 interface TaskRecord {
@@ -22,9 +24,12 @@ interface TaskRecord {
   failure?: string;
 }
 
-export function createTaskService({ repo, auth, store, run, reportError }: TaskServiceOptions) {
+export function createTaskService({
+  repo, auth, store, run, reportError, maxConcurrent = 2, maxQueued = 20,
+}: TaskServiceOptions) {
   const tasks = new Map<string, TaskRecord>();
   const running = new Set<Promise<void>>();
+  const queue: TaskRecord[] = [];
 
   function emit(record: TaskRecord, entry: TraceEntry): void {
     const event = traceEvent(record.task.id, record.lastId + 1, entry);
@@ -57,26 +62,18 @@ export function createTaskService({ repo, auth, store, run, reportError }: TaskS
     tasks.set(id, record);
   }
 
-  return {
-    list() {
-      return [...tasks.values()].map(({ task }) => task)
-        .sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, 50);
-    },
-    get(id: string) {
-      const record = tasks.get(id);
-      return record && { ...record.task, result: record.result, failure: record.failure };
-    },
-    submit(description: string) {
-      if (running.size >= 2) return;
-      const spec = Object.freeze({ id: randomUUID(), repo, description });
-      const record: TaskRecord = {
-        task: { ...spec, status: "queued", createdAt: new Date().toISOString() },
-        controller: new AbortController(), lastId: 0, listeners: new Set(),
-      };
-      emit(record, { eventType: "status", title: "任务已提交", input: spec, detail: spec.description, status: "queued" });
-      tasks.set(spec.id, record);
+  function pump(): void {
+    while (running.size < maxConcurrent && queue.length > 0) {
+      const record = queue.shift()!;
+      if (isTaskTerminal(record.task.status) || record.controller.signal.aborted) continue;
+      const spec = Object.freeze({
+        id: record.task.id,
+        repo: record.task.repo,
+        description: record.task.description,
+      });
       const execution = Promise.resolve().then(async () => {
         try {
+          record.controller.signal.throwIfAborted();
           emit(record, { eventType: "status", title: "开始执行", status: "running" });
           const result = await run({
             task: spec, auth, signal: record.controller.signal, emit: (event) => emit(record, event),
@@ -90,18 +87,53 @@ export function createTaskService({ repo, auth, store, run, reportError }: TaskS
         } catch (error) {
           const cancelled = record.controller.signal.aborted;
           record.failure = cancelled ? undefined : error instanceof Error ? error.message : String(error);
-          emit(record, { eventType: "status", title: cancelled ? "任务已取消" : "任务执行失败",
-            detail: record.failure, status: cancelled ? "cancelled" : "failed" });
+          if (!isTaskTerminal(record.task.status)) {
+            emit(record, { eventType: "status", title: cancelled ? "任务已取消" : "任务执行失败",
+              detail: record.failure, status: cancelled ? "cancelled" : "failed" });
+          }
         }
       });
       running.add(execution);
-      void execution.catch(reportError).finally(() => running.delete(execution));
+      void execution.catch(reportError).finally(() => {
+        running.delete(execution);
+        pump();
+      });
+    }
+  }
+
+  return {
+    list() {
+      return [...tasks.values()].map(({ task }) => task)
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, 50);
+    },
+    get(id: string) {
+      const record = tasks.get(id);
+      return record && { ...record.task, result: record.result, failure: record.failure };
+    },
+    submit(description: string) {
+      if (running.size >= maxConcurrent && queue.length >= maxQueued) return;
+      const spec = Object.freeze({ id: randomUUID(), repo, description });
+      const record: TaskRecord = {
+        task: { ...spec, status: "queued", createdAt: new Date().toISOString() },
+        controller: new AbortController(), lastId: 0, listeners: new Set(),
+      };
+      emit(record, { eventType: "status", title: "任务已提交", input: spec, detail: spec.description, status: "queued" });
+      tasks.set(spec.id, record);
+      queue.push(record);
+      pump();
       return spec.id;
     },
     cancel(id: string) {
       const record = tasks.get(id);
       if (!record) return false;
-      if (!isTaskTerminal(record.task.status)) record.controller.abort();
+      if (!isTaskTerminal(record.task.status)) {
+        record.controller.abort();
+        const queuedIndex = queue.indexOf(record);
+        if (queuedIndex !== -1) {
+          queue.splice(queuedIndex, 1);
+          emit(record, { eventType: "status", title: "任务已取消", status: "cancelled" });
+        }
+      }
       return true;
     },
     events(id: string) {
@@ -117,6 +149,13 @@ export function createTaskService({ repo, auth, store, run, reportError }: TaskS
       };
     },
     async close() {
+      while (queue.length > 0) {
+        const queued = queue.shift()!;
+        queued.controller.abort();
+        if (!isTaskTerminal(queued.task.status)) {
+          emit(queued, { eventType: "status", title: "任务已取消", status: "cancelled" });
+        }
+      }
       for (const record of tasks.values()) if (!isTaskTerminal(record.task.status)) record.controller.abort();
       await Promise.allSettled(running);
     },

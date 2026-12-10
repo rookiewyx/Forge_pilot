@@ -52,6 +52,11 @@ async function prepareBundle(project: ProjectConfig, directory: string, signal: 
     await git("add", "--all");
     await git("-c", "user.name=ForgePilot", "-c", "user.email=forgepilot@example.invalid",
       "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "Add reproducible shipping regression");
+  } else {
+    checked(
+      await command("git", ["-C", repository, "rev-parse", "--verify", "HEAD"], signal),
+      `目标仓库不可用或尚无已提交的 HEAD（${repository}）`,
+    );
   }
   const bundle = join(directory, "source.bundle");
   await git("bundle", "create", bundle, "HEAD");

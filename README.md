@@ -57,7 +57,8 @@ docker build --build-arg NODE_IMAGE=mirror.gcr.io/library/node:24-bookworm-slim 
 可用 `FORGEPILOT_CONFIG_PATH` 为项目指定一份受信任的配置。默认配置可直接运行示例。命令使用参数数组，在容器内的仓库根目录执行。配置中的 `testCmd` 同时用于基线和最终测试，`buildCmd`、`lintCmd` 可选。Python 项目的测试命令可设为 `["python", "-m", "pytest", "-q"]`，Go 项目可设为 `["go", "test", "./..."]`。运行时与离线依赖通过 `FORGEPILOT_SANDBOX_IMAGE` 指定的镜像预装。 [默认项目配置](forgepilot.config.json)
 
 - `protectedPaths` 支持仓库相对路径、目录和 glob。例如 `["scripts/verify.sh", "quality/**"]`。默认还保护 `*.test.*`、`*.spec.*`、`test/`、`tests/`、常用 Python/Go 测试文件和验证入口配置。
-- 默认预算为 **25 次模型请求、120,000 个按服务商用量报告累计的 token、10 分钟**。每次请求的生成上限受剩余额度约束。达到累计限额后停止后续执行。连续 **3 次**出现归一化后相同的验证失败时熔断并记录原因。
+- 默认预算为 **25 次模型请求、120,000 个累计 token（流式未报告用量时按输出字符兜底估算）、10 分钟**。每次请求的生成上限受剩余额度约束。连续 **3 次**出现归一化后相同的验证失败，或对同一文件连续修改达阈值仍未通过测试时熔断并记录原因；模型若在修改代码后未通过测试便尝试提前结束，Loop 内置的**交付前验证门禁（Workflow Gate）**会自动拦截打回要求完成验证闭环。
+- 沙箱工具集提供目录列表（`list_files`）、字面量检索（`search_code`）、带行号分页文件读取（`read_file`）、自适应 CRLF 且带多处匹配行号诊断的唯一文本替换（`replace_text`）以及支持按类型触发的验证执行（`run_tests`）；超长验证日志采用首尾双窗口保留策略，兼顾首条根因报错与末尾测试汇总。
 - 企业检索配置使用 `"retrieval": { "type": "enterprise", "searchUrl": "https://index.example.com/search", "allowedRepos": ["org/shared"] }`。设置 `repoId` 对齐索引里的主仓 ID。适配器发送 `POST { query, repos, limit }`，接收 `{ hits: [{ repo, commit, filePath, line, snippet }] }`。企业索引服务单独部署，仓库读写与验证仍限定在本次任务检出的仓库。可用 `FORGEPILOT_INDEX_API_KEY` 在服务端鉴权。
 
 ### 隔离执行和轨迹

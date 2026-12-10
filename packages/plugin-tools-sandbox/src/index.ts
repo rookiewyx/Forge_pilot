@@ -1,22 +1,32 @@
 import { requireRepo } from "@forgepilot/core-contracts";
-import type { AuthContext, IToolExecutorService, VerificationCommands, VerificationKind } from "@forgepilot/core-contracts";
+import type { AuthContext, IToolExecutorService, ReadFileRange, VerificationCommands, VerificationKind } from "@forgepilot/core-contracts";
 import type { Context } from "cordis";
 import type { DockerWorkspace } from "./docker-workspace.ts";
-import { assertPatchAllowed } from "./protected-paths.ts";
+import { assertPatchAllowed, assertWorkspacePath } from "./protected-paths.ts";
 
 export { checked, command } from "./command.ts";
-export { DockerWorkspace } from "./docker-workspace.ts";
-export { isProtectedPath } from "./protected-paths.ts";
+export { DockerWorkspace, summarizeOutput } from "./docker-workspace.ts";
+export { assertWorkspacePath, isProtectedPath } from "./protected-paths.ts";
+
+const orderedKinds: readonly VerificationKind[] = ["build", "test", "lint"];
 
 export function sandboxTools(ctx: Context, { workspace, commands, protectedPaths }: {
   workspace: DockerWorkspace;
   commands: VerificationCommands;
   protectedPaths: readonly string[];
 }): void {
+  const verificationKinds = orderedKinds.filter((kind) => Boolean(commands[kind]));
   const executor: IToolExecutorService = {
-    async readFile(repo, path, auth) {
+    verificationKinds,
+    async listFiles(repo, auth, directory) {
       requireRepo(auth, workspace.repo, repo);
-      return workspace.invoke("read", { path });
+      assertWorkspacePath(directory ?? "", true);
+      return workspace.list(directory);
+    },
+    async readFile(repo, path, auth, range?: ReadFileRange) {
+      requireRepo(auth, workspace.repo, repo);
+      assertWorkspacePath(path, false);
+      return workspace.invoke("read", { path, ...range });
     },
     async applyPatch(repo, path, before, after, auth) {
       requireRepo(auth, workspace.repo, repo);
