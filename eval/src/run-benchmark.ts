@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { isTransientModelError } from "@forgepilot/plugin-llm-adapter";
 import type { ModelConfig } from "@forgepilot/plugin-llm-adapter";
 import { JsonlTraceStore } from "../../apps/server/src/trace-store.ts";
 import { executeTaskAblationRun, validateDatasetTaskInDocker } from "./ablation-harness.ts";
@@ -40,12 +41,22 @@ async function loadExistingRecords(summaryFile: string): Promise<Map<string, Tas
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return existing;
     throw err;
   }
+  let droppedTransient = 0;
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const parsed = taskRunRecordSchema.safeParse(JSON.parse(line));
     if (parsed.success) {
+      if (!parsed.data.passed && isTransientModelError(parsed.data.failureReason)) {
+        droppedTransient += 1;
+        continue;
+      }
       existing.set(`${parsed.data.group}:${parsed.data.taskId}`, parsed.data);
     }
+  }
+  if (droppedTransient > 0) {
+    const cleaned = [...existing.values()].map((rec) => JSON.stringify(rec)).join("\n");
+    await writeFile(summaryFile, cleaned ? cleaned + "\n" : "", "utf8");
+    console.log(`已从历史检查点中自动剔除 ${droppedTransient} 条因网关网络抖动(ECONNRESET/超时)污染的记录，将自动补跑。`);
   }
   return existing;
 }
@@ -133,11 +144,11 @@ async function main(): Promise<void> {
       smoke: { type: "boolean", default: false },
       fresh: { type: "boolean", default: false },
       "save-report": { type: "boolean", default: false },
-      "run-id": { type: "string", default: "ablation-v1" },
+      "run-id": { type: "string", default: "ablation-blackbox-v1" },
       groups: { type: "string", default: "G0,G1,G2" },
       tasks: { type: "string" },
       limit: { type: "string" },
-      concurrency: { type: "string", default: "2" },
+      concurrency: { type: "string", default: "1" },
       "max-steps": { type: "string", default: "20" },
       "max-tokens": { type: "string", default: "100000" },
       "lite-model": { type: "string" },
@@ -241,6 +252,12 @@ async function main(): Promise<void> {
       liteModel,
     }, group, task, randomUUID());
 
+    if (!record.passed && isTransientModelError(record.failureReason)) {
+      console.warn(
+        `  [WARN · 网关断连未计入检查点] ${group} · ${task.id} 多次重试后仍遇网络错误: ${record.failureReason}（重跑命令将自动续跑该题）`,
+      );
+      return;
+    }
     completed.set(`${group}:${task.id}`, record);
     await appendFile(summaryFile, JSON.stringify(record) + "\n", "utf8");
     console.log(

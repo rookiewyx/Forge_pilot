@@ -1,5 +1,5 @@
 import { createAssistantMessageEventStream, createModels, createProvider } from "@earendil-works/pi-ai";
-import type { AssistantMessage, Model, TranscriptContext } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEvent, Model, TranscriptContext } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { demoDescription } from "@forgepilot/core-contracts";
 import type { IModelAdapter } from "@forgepilot/core-contracts";
@@ -14,6 +14,72 @@ declare module "cordis" {
 }
 
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+const transientErrorPattern = /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|UND_ERR|socket hang up|fetch failed|Connection error|network error|Premature close|\b(429|502|503|504)\b|rate limit|overloaded|temporarily unavailable/i;
+
+export function isTransientModelError(message: string | undefined | null): boolean {
+  return Boolean(message && transientErrorPattern.test(message));
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("Aborted"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function wrapStreamWithTransientRetry(
+  baseStream: ForgeModel["stream"],
+  { maxAttempts = 4, baseDelayMs = 1_500 }: { maxAttempts?: number; baseDelayMs?: number } = {},
+): ForgeModel["stream"] {
+  return (activeModel, context, options) => {
+    const out = createAssistantMessageEventStream();
+    void (async () => {
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const candidate = baseStream(activeModel, context, {
+          maxRetries: 2,
+          ...options,
+        });
+        const buffered: AssistantMessageEvent[] = [];
+        for await (const event of candidate) {
+          buffered.push(event);
+        }
+        const terminal = buffered.at(-1);
+        const errorMessage = terminal?.type === "error" ? terminal.error.errorMessage : undefined;
+        const canRetry = terminal?.type === "error"
+          && !options?.signal?.aborted
+          && attempt + 1 < maxAttempts
+          && isTransientModelError(errorMessage);
+
+        if (canRetry) {
+          try {
+            await abortableDelay(Math.min(baseDelayMs * (2 ** attempt), 10_000), options?.signal);
+            continue;
+          } catch {
+            // Aborted during retry backoff; fall through and emit terminal event.
+          }
+        }
+
+        for (const event of buffered) {
+          out.push(event);
+        }
+        return;
+      }
+    })();
+    return out;
+  };
+}
 
 function demoStream(model: Parameters<ForgeModel["stream"]>[0], context: TranscriptContext) {
   const user = context.messages.find((message) => message.role === "user");
@@ -80,5 +146,6 @@ export function modelAdapter(ctx: Context, { config }: { config: ModelConfig | n
     }) } },
     api: openAICompletionsApi(),
   }));
-  ctx.set("forgeModel", { model, stream: models.streamSimple.bind(models) } satisfies ForgeModel);
+  const resilientStream = wrapStreamWithTransientRetry(models.streamSimple.bind(models));
+  ctx.set("forgeModel", { model, stream: resilientStream } satisfies ForgeModel);
 }

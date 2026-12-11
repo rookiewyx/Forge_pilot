@@ -2,6 +2,8 @@
 
 本目录包含 **22 道混合制软件缺陷修复基准题**（18 道多模块企业级种子工程缺陷 + 4 道基于 `commander.js` 与 `dayjs` 历史真实缺陷模式的开源复现题）以及 **SWE-bench 风格的双阶段隐藏 Oracle 消融评测器**。
 
+当前题库使用黑盒工单。Agent 收到的是业务现象、复现条件和预期行为，包括必要的公开接口、报错和边界值。题目清单中的缺陷注入和隐藏 Oracle 独立用于准备工作区与裁判。先前的 `trial-3` 保留为改写前的对照记录。
+
 ## 1. 评测集与裁判自检（零 API 消耗）
 
 在接入付费大模型前，可先在本地真实 Docker 沙箱内运行以下两条零 Token 开销的自检命令：
@@ -19,14 +21,14 @@ npm run eval:smoke
 在根目录 `.env` 中配置 `FORGEPILOT_MODEL_BASE_URL`、`FORGEPILOT_MODEL_ID` 与 `FORGEPILOT_MODEL_API_KEY` 后：
 
 ```powershell
-# 第一步（推荐）：先挑 3 道代表题跑 G0/G1/G2 小样本试水（支持断点续跑）
-npm run eval -- --run-id trial-3 --groups G0,G1,G2 --tasks cb-02,cb-06,gg-01
+# 第一步：用黑盒工单重跑同样的 3 道代表题
+npm run eval -- --run-id trial-3-blackbox --groups G0,G1,G2 --tasks cb-02,cb-06,gg-01
 
-# 第二步：跑完全部 22 题消融并归档正式 Markdown 报告至 eval/reports/ablation-v1.md
-npm run eval -- --run-id ablation-v1 --groups G0,G1,G2 --concurrency 2 --save-report
+# 第二步：跑完全部 22 题并归档至 eval/reports/ablation-blackbox-v1.md
+npm run eval -- --run-id ablation-blackbox-v1 --groups G0,G1,G2 --concurrency 2 --save-report
 
 # 可选扩展（G3 跨模型大小对比）：增加轻量模型 + G2 完整护栏组
-npm run eval -- --run-id ablation-v1 --groups G0,G1,G2,G3 --lite-model Qwen/Qwen2.5-Coder-7B-Instruct --save-report
+npm run eval -- --run-id ablation-blackbox-v1 --groups G0,G1,G2,G3 --lite-model Qwen/Qwen2.5-Coder-7B-Instruct --save-report
 ```
 
-所有执行过程均生成与主服务端一致的 `schemaVersion: 1` JSONL 轨迹（位于 `eval/results/<runId>/traces/`），且每跑完一题实时保存 `summary.jsonl` 检查点，中途中断后重跑会自动跳过已完成任务。
+评测会把 `schemaVersion: 1` 的过程事件写入 `eval/results/<runId>/traces/`，每跑完一题就保存 `summary.jsonl` 检查点。同一运行 ID 下，续跑按实验组和题号跳过已完成任务。题目描述、模型或预算发生变化时，使用新的 `--run-id`。省略该参数时，使用黑盒题库的默认运行 ID `ablation-blackbox-v1`。

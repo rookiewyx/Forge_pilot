@@ -10,6 +10,7 @@ import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
 import { Context } from "cordis";
 import { demoDescription, requireAllowedRepo, requireRepo } from "@forgepilot/core-contracts";
 import type { TraceEntry } from "@forgepilot/core-contracts";
+import { isTransientModelError, wrapStreamWithTransientRetry } from "@forgepilot/plugin-llm-adapter";
 import type { ForgeModel } from "@forgepilot/plugin-llm-adapter";
 import { piAgentLoop } from "@forgepilot/plugin-loop-pi";
 import { createApp } from "../apps/server/src/app.ts";
@@ -374,4 +375,43 @@ test("task service queues excess submissions in FIFO order and supports zero-cos
   } finally {
     await service.close();
   }
+});
+
+test("wrapStreamWithTransientRetry transparently recovers from mid-stream ECONNRESET without leaking partial error", async () => {
+  assert.equal(isTransientModelError("Connection error.: read ECONNRESET"), true);
+  assert.equal(isTransientModelError("Invalid API key"), false);
+
+  const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  let attempts = 0;
+  const flakyBase: ForgeModel["stream"] = (activeModel) => {
+    attempts += 1;
+    const stream = createAssistantMessageEventStream();
+    const baseMsg: AssistantMessage = {
+      role: "assistant",
+      content: [{ type: "text", text: attempts === 1 ? "partial" : "recovered response" }],
+      api: activeModel.api,
+      provider: activeModel.provider,
+      model: activeModel.id,
+      stopReason: attempts === 1 ? "error" : "stop",
+      errorMessage: attempts === 1 ? "Connection error.: read ECONNRESET" : undefined,
+      usage: { ...zeroCost, input: 5, output: 5, totalTokens: 10, cost: { ...zeroCost, total: 0 } },
+      timestamp: Date.now(),
+    };
+    stream.push({ type: "start", partial: baseMsg });
+    if (attempts === 1) {
+      stream.push({ type: "error", reason: "error", error: baseMsg });
+    } else {
+      stream.push({ type: "done", reason: "stop", message: baseMsg });
+    }
+    return stream;
+  };
+
+  const wrapped = wrapStreamWithTransientRetry(flakyBase, { maxAttempts: 3, baseDelayMs: 5 });
+  const dummyModel = createScriptedModel([]).model;
+  const fakeCtx = { messages: [] } as unknown as Parameters<ForgeModel["stream"]>[1];
+  const finalMsg = await wrapped(dummyModel, fakeCtx).result();
+
+  assert.equal(attempts, 2);
+  assert.equal(finalMsg.stopReason, "stop");
+  assert.deepEqual(finalMsg.content, [{ type: "text", text: "recovered response" }]);
 });

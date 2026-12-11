@@ -5,7 +5,7 @@
     "category": "cross_module_contract",
     "difficulty": "easy",
     "title": "折扣券基点(bps)与结算百分比单位错位",
-    "description": "订单结算模块在使用比例折扣券（kind 为 'rate'）时折扣金额被放大了 100 倍（例如 10% 折扣券直接把整单商品金额扣成 0）。请核对优惠券模块与促销重算模块的费率单位契约并修复，确保比例折扣、封顶上限（maxDiscountCents）和多券叠加计算准确。",
+    "description": "订单使用比例优惠券时，结账折扣明显过大。一次只有 10% 优惠的订单，商品金额却被扣到了 0 元。请让比例折扣按券面比例生效，遵守单券优惠金额上限，并保留多张可叠加优惠券的结算规则。",
     "bugMutations": [
       {
         "path": "src/promotions.js",
@@ -24,7 +24,7 @@
     "category": "large_file_context",
     "difficulty": "medium",
     "title": "大文件尾部阶梯免邮阈值误计入商品税额且漏判临界值",
-    "description": "税费与运费策略模块中存在两处免运费判定缺陷：1）订单折后商品净额（netMerchandiseCents）未达免邮门槛，但加上商品税额（merchandiseTaxCents）后超过门槛时，被错误免除了基础运费；2）折后商品净额刚好等于地区 freeShippingThresholdCents 时未免除基础运费。请按税前折后商品净额达标（>= 门槛）判定免基础运费。",
+    "description": "有两种订单的基础运费算错了。第一种订单的折后税前商品金额低于本地区免邮门槛，加税后才超过门槛，结账却免了基础运费。第二种订单的折后税前商品金额刚好达到门槛，结账仍收了基础运费。预期第一种收取基础运费，第二种免除。",
     "bugMutations": [
       {
         "path": "src/tax-and-shipping.js",
@@ -43,7 +43,7 @@
     "category": "state_machine_edge",
     "difficulty": "medium",
     "title": "多次部分退款独立四舍五入导致累计退超实付净额",
-    "description": "当同一商品行（例如数量为 3、券后分摊实付 2900 分或 1000 分）分多次逐件发起部分退款时，当前实现按单次比例独立 Math.round，导致多次累计退款总额超出该行实付净额（或少退 1 分尾差）。请修复部分退款计算，确保任意拆分退款累计不超退，且退完剩余全部数量时精确结清剩余实付净额。",
+    "description": "同一笔订单里有一行买了 3 件商品，优惠分摊后该行实际支付 10 元或 29 元。逐件办理退款后，三笔退款加总有时会多退或少退 1 分，分开办理和一次退完的金额对不上。预期任意拆分方式下，累计退款都不超过该行实付金额，退完最后一件时正好结清余额。",
     "bugMutations": [
       {
         "path": "src/refunds.js",
@@ -62,7 +62,7 @@
     "category": "state_machine_edge",
     "difficulty": "easy",
     "title": "购物车重算订单促销时未清空历史已应用的互斥组与券码",
-    "description": "用户在结账草稿单（draftOrder）上修改时间或重算优惠（多次调用 recalculateOrderPromotions / settleOrderInvoice）时，上一轮已过期促销券锁定的 lockedMutexGroups 和 appliedPromoCodes 残留在草稿对象上，导致同互斥组的新有效券无法生效且 appliedPromoCodes 重复累加。请修复重算时的状态重置。",
+    "description": "同一张结账单第一次计算时用了限时券。后来这张券过期，客户重新结算，发现与它同属一个互斥优惠组的新有效券仍不能使用，已经应用的优惠列表有时还会重复。预期每次结算都按当时有效的优惠和原有互斥规则计算，账单只显示本轮实际生效的优惠。",
     "bugMutations": [
       {
         "path": "src/promotions.js",
@@ -81,7 +81,7 @@
     "category": "aci_editing_hazard",
     "difficulty": "medium",
     "title": "售后纯0元赠品补发单被误收运费与偏远地区附加费",
-    "description": "售后补发纯赠品拆单（订单内所有商品均满足 isComplimentaryGift === true 且 unitPriceCents === 0）即使是实体重量商品发往偏远地区（如 CN-REMOTE 或 JP-ISLAND），也应豁免全部运费、超重费、偏远附加费及运费税（waivedBaseFee 为 true）。但若订单内包含非赠品标记的 0 元商品或普通付费商品，仍正常计收运费。请修复运费计算逻辑。",
+    "description": "售后给偏远地区客户单独补发赠品时，订单里每件商品都标记为赠品且售价为 0 元，但有重量的赠品仍产生了基础运费、超重费、偏远附加费或运费税。预期这类订单显示配送费用已免除，并免收相关税费。含普通付费商品，或含售价为 0 元但未标记为赠品的商品时，仍执行正常运费规则。",
     "bugMutations": [
       {
         "path": "src/tax-and-shipping.js",
@@ -100,7 +100,7 @@
     "category": "aci_editing_hazard",
     "difficulty": "medium",
     "title": "应付总额汇总漏扣促销折扣且漏计应税地区运费税",
-    "description": "结账单 settleOrderInvoice 汇总 payableTotalCents 时存在两处错误：既没有扣除优惠折扣（误用了折前商品总额），又漏加了应税地区（如 US-NY / EU-DE）的运费税 shippingTaxCents。请修复 payableTotalCents 计算公式使其严格等于折后商品净额 + 运费 + 总税额。",
+    "description": "一笔配送到运费也需计税的地区的订单，使用优惠券后，结账明细显示了商品优惠和运费相关税费，但应付总额没有反映优惠扣减，也没包含应收的运费税。预期优惠应在商品应付额中体现，配送费和应收税费按账单明细计入总额，商品税与运费税各计一次。",
     "bugMutations": [
       {
         "path": "src/checkout.js",
@@ -125,7 +125,7 @@
     "category": "aci_editing_hazard",
     "difficulty": "medium",
     "title": "合作伙伴网关管道缺失 Authorization Bearer 回退提取（多相似管道并存）",
-    "description": "在 src/middlewares.js 的四个网关鉴权管道中，仅合作伙伴管道（createPartnerPipeline）需要支持当未传 x-gateway-token 请求头时，从 Authorization 请求头的 'Bearer <token>'（大小写不敏感）回退提取 token；若两者同时存在则优先使用 x-gateway-token。注意：public、internal 和 admin 三个管道严禁接受 Authorization 头回退。",
+    "description": "合作伙伴接入回归时，按对接约定使用标准 Authorization Bearer 凭证的合作伙伴请求被拒绝。预期合作伙伴接口在未提供专用 x-gateway-token 时接受有效的标准凭证，Bearer 前缀大小写不影响识别。两个凭证同时提供时以专用凭证为准。公共、内部和管理入口继续沿用原有鉴权要求。",
     "bugMutations": [
       {
         "path": "src/middlewares.js",
@@ -144,7 +144,7 @@
     "category": "aci_editing_hazard",
     "difficulty": "medium",
     "title": "CRLF 格式策略文件中的 Token 时钟偏移宽限期方向反转",
-    "description": "src/windows-policy.js 中的 verifyTimestampWindow 用于容忍客户端与网关之间的时钟偏差（skewGraceSec）：1）只要当前时间加上宽限期不早于签发时间（nowSec + skewGraceSec >= issuedAtSec）即视为已生效；2）只要当前时间不超过过期时间加上宽限期（nowSec <= expiresAtSec + skewGraceSec）即视为未过期。当前宽限期加减方向写反导致临界有效期内的合法请求被拒绝，请修复。",
+    "description": "接入方和网关的时钟有少量偏差。配置 30 秒宽限后，网关时间比凭证签发时间早 25 秒的请求被拒绝，比凭证过期时间晚 30 秒的请求也出现同样问题。预期签发前和过期后，偏差不超过配置宽限的请求都被视为时间有效。超出宽限的请求仍应按尚未生效或已过期处理。",
     "bugMutations": [
       {
         "path": "src/windows-policy.js",
@@ -164,7 +164,7 @@
     "category": "state_machine_edge",
     "difficulty": "easy",
     "title": "网关路由特异性排序方向错误导致动态参数劫持静态路由",
-    "description": "GatewayRouter 在同时注册了动态参数路由（如 /users/:id）和静态路由（如 /users/profile）或通配路由（/users/*）时，候选路由排序方向写反，导致低特异性的参数/通配路由错误覆盖了静态精确路由。请修复路由匹配优先级排序（静态段 > 参数段 :param > 通配段 *）。",
+    "description": "同一个服务登记了 `/users/profile`、`/users/:id` 和 `/users/*`。访问固定的个人资料入口时，请求却被交给动态用户处理器或通配处理器。预期多个路由同时匹配时，优先使用固定路径，其次使用带参数的路由，最后才使用通配路由。",
     "bugMutations": [
       {
         "path": "src/router.js",
@@ -183,7 +183,7 @@
     "category": "concurrency_resource",
     "difficulty": "easy",
     "title": "下游异步处理抛错时未释放路由并发计数槽导致永久429",
-    "description": "ConcurrencyLimiter.execute 在下游异步函数 taskFn 抛出异常或返回 rejected Promise 时，没有扣减并清理 inFlight 活跃连接计数。连续几次下游报错后，该路由的并发槽被永久占满，后续正常请求全部触发 429 限流。请确保无论成功还是抛错都对称释放并发配额。",
+    "description": "某条路由的并发配额很小。下游请求连续失败后，后续请求一直收到 HTTP 429，即使此时已经没有正在处理的请求。预期请求无论成功还是异步失败，结束后都释放占用的并发名额，后续请求可以照常进入。",
     "bugMutations": [
       {
         "path": "src/concurrency-limiter.js",
@@ -202,7 +202,7 @@
     "category": "state_machine_edge",
     "difficulty": "easy",
     "title": "RBAC 角色权限多继承存在循环引用时发生递归栈溢出",
-    "description": "当企业管理员配置的 RBAC 角色继承图出现环路（例如 roleA 继承 roleB，roleB 又直接或间接继承 roleA）时，resolveRolePermissions 会无限递归直至抛出 Maximum call stack size exceeded。请加入已访问角色环路保护，同时保留正常的权限合并与 deny 剔除规则。",
+    "description": "管理员查看一个拥有多个父角色的角色权限时，若其中两条继承链互相引用，页面无法加载，并报出调用栈溢出。预期系统能返回可确定的权限，保留正常继承分支的授权结果，并继续按原有规则剔除明确拒绝的权限。",
     "bugMutations": [
       {
         "path": "src/rbac.js",
@@ -221,7 +221,7 @@
     "category": "cross_module_contract",
     "difficulty": "medium",
     "title": "审计日志脱敏器漏处理混合大小写敏感键名与数组内嵌对象",
-    "description": "redactAuditPayload 存在两处脱敏遗漏：1）敏感字段正则匹配区分了大小写，导致 'Authorization'、'X-Api-Key'、'CLIENT_SECRET' 等大写或驼峰键名明文泄露；2）遇到数组（如 batchRequests: [{ password: '...' }]）时直接原样返回数组而没有递归脱敏数组元素。请一并修复。",
+    "description": "审计日志中，同一类敏感字段使用了不同大小写后，有些记录没有应用脱敏。批量请求的日志里，列表项内部的敏感字段也会以明文出现。预期字段名大小写不影响脱敏，列表里的记录使用与普通记录相同的掩码规则，并保留原有结构和非敏感字段。",
     "bugMutations": [
       {
         "path": "src/redactor.js",
@@ -245,7 +245,7 @@
     "category": "large_file_context",
     "difficulty": "medium",
     "title": "节点 dependsOn 含重复依赖 ID 时入度统计失真误报环路（伴随超长调度日志）",
-    "description": "当工作流节点的 dependsOn 数组中包含重复的父节点 ID（例如 dependsOn: ['extract', 'extract']）时，buildDagGraph 未对依赖去重就直接按原数组长度计算入度，导致拓扑校验误判存在环路并抛出 'Cycle detected in workflow DAG'，同时下游执行入度也无法归零。请在建图阶段对 dependsOn 去重。",
+    "description": "一个构建任务依赖一个准备任务。工单配置里误把同一个准备任务重复列了几次，工作流却被判定为有环，构建一直没有执行。预期重复列出同一个上游任务与只列一次的效果一致，上游完成后构建能执行并拿到它的输出。",
     "bugMutations": [
       {
         "path": "src/topology.js",
@@ -270,7 +270,7 @@
     "category": "concurrency_resource",
     "difficulty": "medium",
     "title": "钻石依赖拓扑中汇聚节点在首个父节点完成时即提前启动",
-    "description": "在 A -> B、A -> C、B -> D、C -> D 的钻石依赖 DAG 中，若 B 比 C 先执行完（例如 C 耗时更长），汇聚节点 D 在首个父节点 B 完成时就被提前推入就绪队列启动，导致 D 读取到的 C 上游输出为 undefined。请确保节点必须等所有声明的父依赖全部完成后才能解锁就绪。",
+    "description": "研发流水线的两项检查并行运行，汇总任务需要两项检查的结果。较快的检查先完成时，汇总任务已经启动，拿不到另一项检查的结果。预期无论哪项检查先完成，汇总任务都等两个上游完成并拿到两份结果后再开始。",
     "bugMutations": [
       {
         "path": "src/state-tracker.js",
@@ -289,7 +289,7 @@
     "category": "state_machine_edge",
     "difficulty": "medium",
     "title": "上游节点失败时 skipped 状态只标记了直接子节点而未传播至孙节点",
-    "description": "在 A -> B -> C -> D 多级链路中，当节点 A 执行失败时，状态追踪器只将直接子节点 B 标记为 'skipped'，没有继续递归/队列传播到孙节点 C 和曾孙节点 D，导致深层下游节点状态停留在 'pending' 而未收敛为终态。请修复失败级联跳过传播。",
+    "description": "研发流水线中，准备、构建、测试和发布预检依次依赖。准备任务失败后，构建显示已跳过，后面的测试和发布预检却一直待执行，整条流水线无法结束。预期凡是依赖该失败步骤且无法继续的后续步骤，无论隔几层，都应显示已跳过。",
     "bugMutations": [
       {
         "path": "src/state-tracker.js",
@@ -308,7 +308,7 @@
     "category": "concurrency_resource",
     "difficulty": "medium",
     "title": "工作流中途取消时错误把已完成(succeeded/skipped)的终态节点覆写为 cancelled",
-    "description": "当工作流前半部分节点已经成功执行完毕（状态为 'succeeded'），后续慢节点运行期间外部触发 AbortController.abort() 时，cancelUnfinished 错误地将已经处于 'succeeded' 和 'skipped' 终态的节点也改写成了 'cancelled'，导致检查点无法保存已完成节点的成果。请确保仅取消非终态（未完成）节点。",
+    "description": "用户在研发流水线执行到一半时取消任务。取消后，页面把此前已经成功或已跳过的步骤也显示为已取消，已完成步骤的结果无法继续查看。预期只取消尚未结束的步骤，已经结束的步骤保留原有状态和输出。",
     "bugMutations": [
       {
         "path": "src/state-tracker.js",
@@ -327,7 +327,7 @@
     "category": "state_machine_edge",
     "difficulty": "easy",
     "title": "指数退避重试器条件边界偏差导致少重试一次且 maxRetries=0 行为异常",
-    "description": "runWithExponentialRetry 的契约是：初次执行失败后最多额外重试 maxRetries 次（例如 maxRetries 为 3 时，持续失败总共应调用 operation 4 次；maxRetries 为 0 时总共调用 1 次不重试）。当前终止条件存在 off-by-one 错误导致少重试了一次，请修复。",
+    "description": "一个持续失败的步骤配置了最多重试 3 次，却在少于 4 次执行后就结束。把重试上限设为 0 时，执行次数也不符合预期。预期重试次数只算首次执行之后的额外尝试，设为 3 时持续失败总共尝试 4 次，设为 0 时只执行 1 次。",
     "bugMutations": [
       {
         "path": "src/retry.js",
@@ -346,7 +346,7 @@
     "category": "cross_module_contract",
     "difficulty": "hard",
     "title": "跨检查点导出与调度恢复两处真值判断导致输出为 0 / false / 空串的已完成节点被重跑",
-    "description": "当工作流某节点成功执行但返回值为合法假值（如数字 0、布尔 false 或空字符串 ''）时，检查点导出（checkpoint.js）与调度器恢复（scheduler.js）均错误使用了真值判断，导致恢复执行时丢失该节点结果并重复重跑该节点。请检查检查点导出与恢复全链路，按属性存在性准确保存和恢复任意合法返回值。",
+    "description": "流水线中几个已完成的步骤正常返回数字 0、布尔值 false 或空字符串。后续步骤失败后，从保存的检查点恢复时，这些已完成步骤又被执行了一次，后续步骤还拿不到原来的输出。预期恢复时保留这些合法输出及其类型，已经成功的步骤直接使用保存的结果。",
     "bugMutations": [
       {
         "path": "src/checkpoint.js",
@@ -370,7 +370,7 @@
     "category": "oss_historical_bug",
     "difficulty": "medium",
     "title": "Commander 选项参数与位置参数传入负数时被误判为未知短选项 Flag",
-    "description": "命令行解析器 Command.parse 在解析形如 ['--offset', '-5', '-10'] 或变长参数 ['--coords', '-3.5', '4.2'] 时，把负整数和负小数（如 -5、-3.5）当成了以 '-' 开头的新选项 Flag，导致报错 argument missing 或 unknown option '-10'。请修复选项取值、变长取值以及位置参数对负数字面量的识别，同时保持 '-v' 等非数字未知选项正常报错。",
+    "description": "命令行工具接收负数时，有时把数值当成未知选项。例如 `--offset -5 -10` 中，`-5` 是选项值、`-10` 是位置参数，当前却会报参数缺失或未知选项。预期负整数和负小数都能在相应位置正常传入，包括 `--coords -3.5 4.2` 这类变长参数。未注册的非数字选项仍应报错。",
     "ossReference": "commander.js historical negative numeric option & operand parsing edge case",
     "bugMutations": [
       {
@@ -400,7 +400,7 @@
     "category": "oss_historical_bug",
     "difficulty": "medium",
     "title": "Commander 变长数组选项(variadic)显式传参时未覆盖默认值数组而是拼接在尾部",
-    "description": "当 variadic 选项配置了默认数组（例如 .option('-t, --tag <tags...>', 'tags', ['latest'])）时：若命令行未传 -t 应保留默认值 ['latest']；但若命令行显式传入了 '-t v1 v2'（或多次传 '-t v1 -t v2'），命令行传入的值应整体替换初始默认数组得到 ['v1', 'v2']，而不是在默认数组后追加成 ['latest', 'v1', 'v2']。请修复 _recordOptionValue 中的来源判断。",
+    "description": "命令行的变长 `-t` 标签选项默认是 `['latest']`。用户明确传入 `-t v1 v2` 时，结果里仍夹带 `latest`。预期省略 `-t` 时才使用默认标签，显式传入 `-t v1 v2` 或分两次传入 `-t v1 -t v2` 时，结果都只有 `['v1', 'v2']`。",
     "ossReference": "commander.js historical variadic option default value concatenation bug",
     "bugMutations": [
       {
@@ -420,7 +420,7 @@
     "category": "oss_historical_bug",
     "difficulty": "medium",
     "title": "Dayjs 月末日期加减月份与年份时发生跨月溢出（如 1月31日加1个月变成3月3日）",
-    "description": "Dayjs.add / subtract 在对月末日期执行月份或年份加减时（例如 2026-01-31 加 1 个月、2024-02-29 闰年加 1 年、2026-03-31 减 1 个月），直接调用了原生 Date.setUTCMonth，导致目标月天数不足时向下一个月溢出（2026-01-31 + 1 month 变成了 2026-03-03 而非 2026-02-28）。请按目标年月真实最大天数钳制日期。",
+    "description": "用户用日期库计算月末账期时，2026 年 1 月 31 日加一个月变成了 3 月 3 日。预期目标月份没有对应日期时取该月最后一天。例如上述结果应为 2 月 28 日，2024 年同样操作应为 2 月 29 日。2024 年 2 月 29 日加一年、2026 年 3 月 31 日减一个月，也应落在各自目标月的最后一天。",
     "ossReference": "Day.js end-of-month clamping in add/subtract month & year",
     "bugMutations": [
       {
@@ -440,7 +440,7 @@
     "category": "oss_historical_bug",
     "difficulty": "hard",
     "title": "Dayjs 月份差值 diff('month') 误按固定30天折算导致2月与跨年边界失真",
-    "description": "src/utils.js 中的 monthDiff 目前粗暴按固定 30 天毫秒数相除计算月份差，导致平年 2 月（28天）满整月时（如 2026-03-10.diff('2026-02-10', 'month')）算出来只有 0.933 个月，取整后变成了 0 个月；同时 31 天大月与跨年浮点月差也不满足锚点插值与正负对称性（a.diff(b, 'month', true) === -b.diff(a, 'month', true)）。请使用基于日历整月锚点（add(wholeMonths, 'month')）与相邻月区间线性插值实现精确的 monthDiff。",
+    "description": "比较两个日期的月数时，2026 年 2 月 10 日到 3 月 10 日被算成了 0 个整月，预期是 1 个整月，反向比较为 -1。开启浮点月差时，同年 2 月 15 日到 4 月 1 日应为 1.5 个月，交换起止日期只改变符号。跨年时也应按日历月份遵循同一规则。",
     "ossReference": "Day.js calendar anchor-based monthDiff calculation",
     "bugMutations": [
       {
