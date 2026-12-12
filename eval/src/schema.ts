@@ -45,6 +45,7 @@ export const benchmarkTaskSchema = z.strictObject({
     "workflow-dag",
     "oss-commander",
     "oss-dayjs",
+    "checkout-service",
   ]),
   category: defectCategorySchema,
   difficulty: z.enum(["easy", "medium", "hard"]),

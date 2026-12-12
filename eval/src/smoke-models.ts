@@ -7,7 +7,7 @@ type ScriptedStep =
   | { type: "tool"; name: string; args: JsonObject }
   | { type: "text"; text: string };
 
-function buildScriptedModel(id: string, steps: readonly ScriptedStep[]): ForgeModel {
+export function buildScriptedModel(id: string, steps: readonly ScriptedStep[]): ForgeModel {
   const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const model: ForgeModel["model"] = {
     id,

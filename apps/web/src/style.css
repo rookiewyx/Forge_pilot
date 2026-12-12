@@ -10,10 +10,10 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; }
-button, textarea, select { font: inherit; }
+button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
-button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-visible, select:focus-visible {
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, select:focus-visible {
   outline: 3px solid #7da4ff;
   outline-offset: 3px;
 }
@@ -30,6 +30,16 @@ main { min-width: 0; }
 .topline { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
   border-bottom: 1px solid var(--border); background: #fff; padding: 0 36px; color: var(--muted); font-size: .875rem; }
 .topline strong { margin: 0 8px; color: #8a9ab1; }
+.team-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.team-signin { max-width: 420px; }
+.team-signin h1 { font-size: 1.5rem; }
+.team-signin input, .team-signin select { display: block; width: 100%; border: 1px solid #c7d2e4;
+  border-radius: 8px; padding: 9px; color: var(--ink); background: #fff; margin-bottom: 14px; }
+.review-decision, .review-exports { margin-top: 14px; }
+.review-decision textarea { min-height: 62px; margin-bottom: 8px; }
+.review-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.impact-locations code { overflow-wrap: anywhere; }
+.impact-locations pre { overflow: auto; margin: 4px 0 0; }
 .mode { white-space: nowrap; background: #eaf0ff; color: #294bb0; padding: 5px 10px; border-radius: 5px; font-weight: 650; }
 .content { max-width: 1248px; margin: 0 auto; padding: 36px; }
 .heading { margin: 0 0 26px; }

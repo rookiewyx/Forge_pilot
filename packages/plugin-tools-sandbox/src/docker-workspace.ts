@@ -72,9 +72,10 @@ export class DockerWorkspace {
     };
   }
 
-  async diff(): Promise<string> {
+  async diff(path?: string): Promise<string> {
     const result = await command("docker", [
-      "exec", this.name, "git", "--no-pager", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD",
+      "exec", this.name, "git", "--no-pager", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+      ...(path ? ["--unified=0", "HEAD", "--", path] : ["HEAD"]),
     ], this.signal);
     if (result.truncated) throw new Error("代码差异超过 128 KB，请缩小修复范围");
     return checked(result, "读取修改差异失败");

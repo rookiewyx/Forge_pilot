@@ -4,6 +4,7 @@ export interface AuthContext {
   readonly allowedRepos: readonly string[];
   readonly canWriteCode: boolean;
   readonly canRunShell: boolean;
+  readonly canReview?: boolean;
 }
 
 export interface TaskSpec {
@@ -27,6 +28,31 @@ export interface CodeHit {
   snippet: string;
 }
 
+export interface IndexedCodeHit extends CodeHit {
+  repo: string;
+  commit: string;
+  kind?: "definition" | "import" | "call";
+}
+
+export interface SymbolImpact {
+  symbol: string;
+  definitions: IndexedCodeHit[];
+  callers: IndexedCodeHit[];
+}
+
+export interface IndexedChange {
+  filePath: string;
+  startLine: number;
+  endLine: number;
+}
+
+export const maxIndexResponseBytes = 64_000;
+export const maxIndexChanges = 60;
+export const indexedCommitPattern = /^[a-f0-9]{40}([a-f0-9]{24})?$/i;
+export const validIndexQuery = (value: string) => !!value.trim() && !/[\r\n\u0000]/.test(value);
+export const isIndexFilePath = (value: string) => value.length <= 400 && !/[\\:\u0000-\u001f\u007f]/.test(value)
+  && value.split("/").every((part) => part && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
+
 export interface VerificationResult {
   exitCode: number;
   summary: string;
@@ -45,6 +71,9 @@ export interface ReadFileRange {
 
 export interface IRetrieverService {
   searchCode(repo: string, query: string, auth: AuthContext): Promise<CodeHit[]>;
+  traceImpact?(symbol: string, auth: AuthContext, definingRepo?: string): Promise<SymbolImpact>;
+  readReferenceFile?(targetRepo: string, path: string, auth: AuthContext, range?: ReadFileRange, commit?: string): Promise<string>;
+  traceChangedImpact?(repo: string, commit: string, changes: readonly IndexedChange[], auth: AuthContext): Promise<SymbolImpact[]>;
 }
 
 export interface IToolExecutorService {
@@ -82,6 +111,16 @@ export interface ReviewCard {
   changes: { kind: "source" | "configuration" | "documentation" | "tests"; files: string[] }[];
   baseline: VerificationEvidence;
   final: VerificationEvidence[];
+  impacts?: SymbolImpact[];
+  impactNotice?: string;
+  decision?: ReviewDecision;
+}
+
+export interface ReviewDecision {
+  readonly status: "approved" | "rejected";
+  readonly reviewer: string;
+  readonly note?: string;
+  readonly decidedAt: string;
 }
 
 export interface TaskResult {
@@ -90,7 +129,7 @@ export interface TaskResult {
   reviewCard?: ReviewCard;
 }
 
-export type TraceEventType = "status" | "model_request" | "model_response" | "tool_call" | "tool_result" | "verification" | "guardrail";
+export type TraceEventType = "status" | "model_request" | "model_response" | "tool_call" | "tool_result" | "verification" | "guardrail" | "review_decision";
 
 export interface TraceEntry {
   eventType: TraceEventType;

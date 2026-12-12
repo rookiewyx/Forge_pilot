@@ -9,7 +9,7 @@ flowchart LR
     C["Cordis 任务级装配"]
     P["Pi Agent Core<br/>模型与工具调用循环"]
     L["本地 ripgrep"]
-    E["企业索引 HTTP 适配<br/>预留 Zoekt + Tree-sitter"]
+    E["企业索引 HTTP 适配<br/>SQLite Trigram + Tree-sitter WASM"]
     D["一次性 Docker 沙箱<br/>检出 · 编辑 · 构建与测试"]
     T["版本化 JSONL<br/>轨迹 · 评审卡 · 历史回放"]
     B["本地模型 Triage · 规划"]
@@ -25,8 +25,8 @@ flowchart LR
 ```
 
 - **受控改码。** 默认保护测试文件和验证入口，项目可追加保护路径。构建、测试和静态检查由操作者配置，最终验证由 Harness 独立执行。
-- **可替换检索。** 任务级 Cordis 上下文按项目选择容器内 ripgrep 或企业索引 HTTP 适配器。企业索引命中携带仓库和 commit，返回结果按配置的仓库权限过滤。
-- **可核对的交付。** 评审卡把修复意图、文件分组、补丁和真实退出码放在一起。已完成任务的轨迹和评审卡在服务重启后可回放。
+- **可替换检索。** 任务级 Cordis 上下文按项目选择容器内 ripgrep 或企业索引。企业模式支持跨仓全文检索、导出符号影响分析和按提交读取参考源码。
+- **可核对的交付。** 评审卡关联补丁、真实退出码和跨仓影响面。工作台支持人工采纳、驳回和下载 Git Patch、PR 说明。任务轨迹和评审结论在服务重启后可回放。
 
 ## 工作台实录
 
@@ -59,7 +59,61 @@ docker build --build-arg NODE_IMAGE=mirror.gcr.io/library/node:24-bookworm-slim 
 - `protectedPaths` 支持仓库相对路径、目录和 glob。例如 `["scripts/verify.sh", "quality/**"]`。默认还保护 `*.test.*`、`*.spec.*`、`test/`、`tests/`、常用 Python/Go 测试文件和验证入口配置。
 - 默认预算为 **25 次模型请求、120,000 个累计 token（流式未报告用量时按输出字符兜底估算）、10 分钟**。每次请求的生成上限受剩余额度约束。连续 **3 次**出现归一化后相同的验证失败，或对同一文件连续修改达阈值仍未通过测试时熔断并记录原因；模型若在修改代码后未通过测试便尝试提前结束，Loop 内置的**交付前验证门禁（Workflow Gate）**会自动拦截打回要求完成验证闭环。
 - 沙箱工具集提供目录列表（`list_files`）、字面量检索（`search_code`）、带行号分页文件读取（`read_file`）、自适应 CRLF 且带多处匹配行号诊断的唯一文本替换（`replace_text`）以及支持按类型触发的验证执行（`run_tests`）；超长验证日志采用首尾双窗口保留策略，兼顾首条根因报错与末尾测试汇总。
-- 企业检索配置使用 `"retrieval": { "type": "enterprise", "searchUrl": "https://index.example.com/search", "allowedRepos": ["org/shared"] }`。设置 `repoId` 对齐索引里的主仓 ID。适配器发送 `POST { query, repos, limit }`，接收 `{ hits: [{ repo, commit, filePath, line, snippet }] }`。企业索引服务单独部署，仓库读写与验证仍限定在本次任务检出的仓库。可用 `FORGEPILOT_INDEX_API_KEY` 在服务端鉴权。
+- 企业检索用 `repoId` 对齐索引服务的主仓 ID，并通过 `retrieval.allowedRepos` 指定相关仓。Agent 可通过 `trace_impact` 和 `read_reference_file` 查询授权参考仓，改码和验证在一次性沙箱检出的主仓执行。只提供 `/search` 的现有索引服务可设置 `retrieval.crossRepo: false`。
+
+### M2 企业检索与评审
+
+为两个有依赖关系的本地 Git 仓创建索引配置，例如 `.forgepilot/index.config.json`。`database` 和仓库相对路径以配置文件所在目录为基准。
+
+```json
+{
+  "database": "code-index.sqlite",
+  "repositories": [
+    { "id": "org/checkout-service", "path": "D:/repos/checkout-service" },
+    { "id": "org/pricing-sdk", "path": "D:/repos/pricing-sdk" }
+  ]
+}
+```
+
+在 `.env` 设置 `FORGEPILOT_INDEX_API_KEY`，给索引服务和 ForgePilot 使用相同的值。更新已提交的源码后重跑索引构建。
+
+```powershell
+npm run index:build
+npm run index:start
+```
+
+在另一个终端运行工作台。设置 `FORGEPILOT_REPO_PATH` 为主仓本地路径，设置 `FORGEPILOT_CONFIG_PATH` 为项目配置路径，并配置主模型。下面是启用了企业检索和团队登录的项目配置示例。
+
+```json
+{
+  "repoId": "org/checkout-service",
+  "testCmd": ["node", "--test"],
+  "retrieval": {
+    "type": "enterprise",
+    "searchUrl": "http://127.0.0.1:4311/search",
+    "allowedRepos": ["org/pricing-sdk"]
+  },
+  "teams": [
+    {
+      "id": "checkout-team",
+      "allowedRepos": ["org/checkout-service", "org/pricing-sdk"],
+      "canWriteCode": true,
+      "canRunShell": true,
+      "canReview": true,
+      "members": [{ "userId": "reviewer", "tokenEnv": "FORGEPILOT_TEAM_CHECKOUT_TOKEN" }]
+    },
+    {
+      "id": "guest-readonly",
+      "allowedRepos": ["org/checkout-service"],
+      "members": [{ "userId": "guest", "tokenEnv": "FORGEPILOT_TEAM_GUEST_TOKEN" }]
+    }
+  ]
+}
+```
+
+为项目配置中引用的环境变量设置团队成员凭据，然后运行 `npm run dev`。工作台登录时选择团队并输入成员凭据。任务列表、轨迹、评审和导出都按提交团队和仓库范围过滤。省略 `teams` 时沿用本机工作台模式。
+
+评审卡用补丁改动行与索引基线中的导出符号关联，并展示调用位置、提交和真实验证结果。采纳和驳回追加到同一任务的 JSONL；采纳要求最终验证通过。下载的 `.patch` 和 PR Markdown 供研发人员核对与提交。
 
 ### 隔离执行和轨迹
 
@@ -74,7 +128,7 @@ HTTP 服务绑定 `127.0.0.1`。任务以已提交的 `HEAD` 为基线，在断�
 | 里程碑 | 状态 | 验收范围 |
 |---|---|---|
 | [x] M1 最小垂直闭环 | 已验收 | 单仓 Bug 修复、Docker 隔离、SSE、测试证据评审卡、版本化轨迹与历史回放 |
-| [ ] M2 企业检索与评审 | 已接检索适配点 | 独立 Zoekt + Tree-sitter 服务、真实跨仓修复、团队权限和 PR 评审集成 |
+| [x] M2 企业检索与评审 | 已通过本地端到端验收 | SQLite Trigram + Tree-sitter 索引、跨仓定位与主仓修复、团队权限、评审结论与补丁导出 |
 | [ ] M3 本地模型与数据闭环 | 规划中 | 本地 Triage、缺参追问、任务分类、长期记忆、离线评测与数据回流 |
 
 ## 目录
@@ -86,13 +140,13 @@ packages/core-contracts/               任务、插件、验证证据和事件�
 packages/plugin-loop-pi/               Pi 执行循环、预算与重复失败熔断
 packages/plugin-llm-adapter/           演示模型和 OpenAI-compatible 推理端点
 packages/plugin-retriever-local/       ripgrep 检索插件
-packages/plugin-retriever-enterprise/  企业索引 HTTP 检索插件
+packages/plugin-retriever-enterprise/  跨仓检索、影响分析和参考文件适配
 packages/plugin-tools-sandbox/         Cordis 工具注册、Docker 工作区和写保护
 docker/                               一次性沙箱镜像与工作区工具
 examples/                             可复现的免运费边界缺陷
 tests/                                接口、恢复与真实容器验收
-services/                             独立索引与工单模型服务的预留目录
-eval/                                 离线评测任务集与消融实验的预留目录
+services/code-index-service/           独立全文索引、AST 符号图谱与只读 HTTP 接口
+eval/                                 单仓消融与跨仓对照评测
 ```
 
 网页由 [任务模式](apps/web/src/task-mode.tsx) 展示状态，由 [任务客户端](apps/web/src/task-client.ts) 调用 HTTP 和 SSE 接口。后端 [任务路由](apps/server/src/task-routes.ts) 把请求交给 [任务服务](apps/server/src/task-service.ts)，后者负责运行状态、取消和历史恢复。[Harness](apps/server/src/harness.ts) 负责按项目配置装配执行插件。
@@ -103,6 +157,10 @@ eval/                                 离线评测任务集与消融实验的预
 npm run build
 npm test
 npm run test:docker
+npm run test:m2
+npm run eval:m2 -- --validate
+npm run eval:m2
 ```
 
 普通测试覆盖项目配置、仓库范围过滤、轨迹恢复和熔断规则。Docker 验收覆盖真实的修复前后对照、测试文件写入拦截、重复失败熔断、非 root 与资源限制，以及取消后的容器和临时目录清理。
+M2 测试覆盖独立索引、跨仓权限、评审回放和真实 Docker 修复。跨仓评测默认用固定脚本，读者可用 `npm run eval:m2 -- --live` 对已配置主模型运行同题对照。 [索引服务说明](services/README.md) · [评测说明](eval/README.md)

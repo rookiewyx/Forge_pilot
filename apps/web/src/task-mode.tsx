@@ -8,7 +8,7 @@ const label = {
 };
 const kinds = {
   status: "任务", verification: "验证", model_request: "模型",
-  model_response: "模型", tool_call: "调用", tool_result: "工具", guardrail: "护栏",
+  model_response: "模型", tool_call: "调用", tool_result: "工具", guardrail: "护栏", review_decision: "评审",
 };
 const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
@@ -44,18 +44,19 @@ export function TaskMode({ session }: { session: ReturnType<typeof useTaskSessio
             placeholder="说明触发条件、实际结果和预期结果"
             onChange={(event) => setDescription(event.target.value)} />
           <div className="editor-foot">
-            <button className="primary" type="submit" disabled={!config || submitting || running || description.trim().length < 5}>
+            <button className="primary" type="submit" disabled={!config || config.permissions?.canRunTask === false || submitting || running || description.trim().length < 5}>
               {submitting ? "提交中…" : "运行修复"}
             </button>
             <span>{description.length} / 4000</span>
           </div>
         </form>
+        {config?.permissions?.canRunTask === false && <p className="connection">当前团队身份无权启动修复。</p>}
         {error && <p className="inline-error" role="alert">{error}</p>}
       </section>
       <section className="panel settings" aria-labelledby="runtime">
         <div className="panel-head"><h2 id="runtime">执行环境</h2></div>
         <dl>
-          <div><dt>代码仓库</dt><dd>{config?.repo ?? "连接中…"}</dd></div>
+          <div><dt>代码仓库</dt><dd>{config ? config.repo || "无授权仓库" : "连接中…"}</dd></div>
           <div><dt>Agent</dt><dd>Pi Agent Core</dd></div>
           <div><dt>沙箱</dt><dd>独立 Docker 容器</dd></div>
           <div><dt>检索</dt><dd>{config?.retrieval === "enterprise" ? "企业索引" : "本地 ripgrep"}</dd></div>
@@ -66,7 +67,8 @@ export function TaskMode({ session }: { session: ReturnType<typeof useTaskSessio
       </section>
     </div>
     <div className={task?.result ? "run-panels has-review" : "run-panels"}>
-      {task?.result && <ReviewPanel result={task.result} />}
+      {task?.result && <ReviewPanel key={task.id} result={task.result} status={task.status}
+        decide={config && config.permissions?.canReview !== false ? session.decide : undefined} download={session.download} />}
       <section className="panel trace" aria-labelledby="trace">
         <div className="panel-head trace-head">
           <div>
@@ -77,7 +79,7 @@ export function TaskMode({ session }: { session: ReturnType<typeof useTaskSessio
           </div>
           <div className="trace-actions">
             {status && <span className={`status ${status}`} role="status">{label[status]}</span>}
-            {running && <button className="secondary" type="button" disabled={cancelling} onClick={() => void cancel()}>
+            {running && config?.permissions?.canRunTask !== false && <button className="secondary" type="button" disabled={cancelling} onClick={() => void cancel()}>
               {cancelling ? "取消中…" : "取消任务"}
             </button>}
           </div>

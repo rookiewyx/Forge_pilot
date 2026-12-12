@@ -1,14 +1,16 @@
 import { cp, mkdir, mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 import { Context } from "cordis";
+import { indexedCommitPattern, requireRepo } from "@forgepilot/core-contracts";
 import type { AuthContext, ReviewCard, TaskResult, TaskSpec, TraceEntry, VerificationEvidence, VerificationKind } from "@forgepilot/core-contracts";
 import { modelAdapter } from "@forgepilot/plugin-llm-adapter";
-import type { ModelConfig } from "@forgepilot/plugin-llm-adapter";
+import type { ForgeModel, ModelConfig } from "@forgepilot/plugin-llm-adapter";
 import { piAgentLoop } from "@forgepilot/plugin-loop-pi";
 import { enterpriseRetriever } from "@forgepilot/plugin-retriever-enterprise";
 import { localRetriever } from "@forgepilot/plugin-retriever-local";
 import { checked, command, DockerWorkspace, isProtectedPath, sandboxTools } from "@forgepilot/plugin-tools-sandbox";
 import type { ProjectPolicy } from "./project-config.ts";
+import { collectReviewImpact } from "./review-impact.ts";
 
 export interface ProjectConfig {
   repo: string;
@@ -16,7 +18,7 @@ export interface ProjectConfig {
   examplePath: string;
   workPath: string;
   image: string;
-  model: ModelConfig | null;
+  model: ModelConfig | ForgeModel | null;
   policy: ProjectPolicy;
   indexApiKey?: string;
 }
@@ -41,7 +43,7 @@ function groupChanges(paths: string[]): ReviewCard["changes"] {
   return [...groups].map(([kind, files]) => ({ kind, files }));
 }
 
-async function prepareBundle(project: ProjectConfig, directory: string, signal: AbortSignal): Promise<string> {
+async function prepareBundle(project: ProjectConfig, directory: string, signal: AbortSignal) {
   const repository = project.repoPath ?? join(directory, "example");
   const git = async (...args: string[]) => checked(
     await command("git", ["-C", repository, ...args], signal), "准备 Git 源代码失败",
@@ -60,17 +62,20 @@ async function prepareBundle(project: ProjectConfig, directory: string, signal: 
   }
   const bundle = join(directory, "source.bundle");
   await git("bundle", "create", bundle, "HEAD");
-  return bundle;
+  const commit = (await git("bundle", "list-heads", bundle, "HEAD")).trim().split(/\s+/)[0];
+  if (!indexedCommitPattern.test(commit)) throw new Error("无法读取沙箱基线提交");
+  return { bundle, commit };
 }
 
 export function runWithDocker(project: ProjectConfig) {
   return async ({ task, auth, signal: cancel, emit }: TaskRun): Promise<TaskResult> => {
+    requireRepo(auth, project.repo, task.repo);
     const { budget, commands, retrieval, protectedPaths } = project.policy;
     const timeout = AbortSignal.timeout(budget.timeoutMs);
     const signal = AbortSignal.any([cancel, timeout]);
     await mkdir(project.workPath, { recursive: true });
     await using directory = await mkdtempDisposable(join(project.workPath, "task-"));
-    const bundle = await prepareBundle(project, directory.path, signal);
+    const { bundle, commit } = await prepareBundle(project, directory.path, signal);
     const workspace = new DockerWorkspace(task.repo, signal);
     const context = new Context();
     let failure: unknown;
@@ -80,11 +85,17 @@ export function runWithDocker(project: ProjectConfig) {
       emit({ eventType: "status", title: "已在容器内检出代码" });
       context.plugin(sandboxTools, { workspace, commands, protectedPaths });
       if (retrieval.type === "enterprise") {
-        context.plugin(enterpriseRetriever, { repo: task.repo, searchUrl: retrieval.searchUrl, signal, apiKey: project.indexApiKey });
+        context.plugin(enterpriseRetriever, { repo: task.repo, searchUrl: retrieval.searchUrl, crossRepo: retrieval.crossRepo,
+          signal, apiKey: project.indexApiKey });
       } else {
         context.plugin(localRetriever, workspace);
       }
-      context.plugin(modelAdapter, { config: project.model });
+      if (project.model && "stream" in project.model) {
+        const model = project.model;
+        context.plugin((ctx: Context) => { ctx.set("forgeModel", model); });
+      } else {
+        context.plugin(modelAdapter, { config: project.model });
+      }
       context.plugin(piAgentLoop);
       await context.start();
       async function verify(kind: VerificationKind, phase: "baseline" | "final"): Promise<VerificationEvidence> {
@@ -111,10 +122,13 @@ export function runWithDocker(project: ProjectConfig) {
         if (commands[kind]) final.push(await verify(kind, "final"));
       }
       if (diff !== await workspace.diff()) throw new Error("验证命令修改了已跟踪文件，验证证据无法绑定到同一份补丁");
+      const impact = final.every(({ exitCode }) => exitCode === 0)
+        ? await collectReviewImpact(context.forgeRetriever, workspace, commit, paths, auth, signal)
+        : {};
       return {
         summary: summary || "代码已修改，请查看验证证据。",
         diff,
-        reviewCard: { intent: task.description, changes: groupChanges(paths), baseline, final },
+        reviewCard: { intent: task.description, changes: groupChanges(paths), baseline, final, ...impact },
       };
     } catch (error) {
       failure = error;

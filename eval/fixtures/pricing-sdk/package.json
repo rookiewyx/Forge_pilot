@@ -1,0 +1,5 @@
+{
+  "name": "@forgepilot-demo/pricing-sdk",
+  "type": "module",
+  "exports": "./src/index.ts"
+}

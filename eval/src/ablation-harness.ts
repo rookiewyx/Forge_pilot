@@ -8,6 +8,7 @@ import type { ForgeModel, ModelConfig } from "@forgepilot/plugin-llm-adapter";
 import { piAgentLoop } from "@forgepilot/plugin-loop-pi";
 import type { PiLoopOptions } from "@forgepilot/plugin-loop-pi";
 import { localRetriever } from "@forgepilot/plugin-retriever-local";
+import { enterpriseRetriever } from "@forgepilot/plugin-retriever-enterprise";
 import { checked, command, DockerWorkspace, isProtectedPath, sandboxTools } from "@forgepilot/plugin-tools-sandbox";
 import { JsonlTraceStore, traceEvent } from "../../apps/server/src/trace-store.ts";
 import { classifyAndSummarizeRun } from "./oracle-judge.ts";
@@ -30,6 +31,12 @@ export interface EvalHarnessOptions {
   readonly primaryModel: ModelConfig | null;
   readonly liteModel?: ModelConfig | null;
   readonly customModelFactory?: (group: AblationGroup, task: BenchmarkTask) => ForgeModel;
+  readonly enterpriseIndex?: {
+    readonly searchUrl: string;
+    readonly apiKey: string;
+    readonly referenceRepos: readonly string[];
+    indexWorkspace(repo: string, directory: string): Promise<void>;
+  };
 }
 
 const defaultCommands: VerificationCommands = {
@@ -220,6 +227,7 @@ export async function executeTaskAblationRun(
   await using tmp = await mkdtempDisposable(join(options.workRoot, `eval-${group}-${task.id}-`));
 
   const bundlePath = await materializeTaskRepo(options.fixturesRoot, task, tmp.path, "buggy", timeout);
+  await options.enterpriseIndex?.indexWorkspace(task.fixture, join(tmp.path, "repo"));
   const workspace = new DockerWorkspace(task.fixture, timeout);
   const context = new Context();
   const events: TraceEvent[] = [];
@@ -238,7 +246,7 @@ export async function executeTaskAblationRun(
   const auth: AuthContext = {
     userId: "eval-runner",
     teamId: "eval",
-    allowedRepos: [task.fixture],
+    allowedRepos: [task.fixture, ...(options.enterpriseIndex?.referenceRepos ?? [])],
     canWriteCode: true,
     canRunShell: true,
   };
@@ -265,7 +273,12 @@ export async function executeTaskAblationRun(
       enforceProtectedPaths: groupCfg.enforceProtectedPaths,
       rawAciMode: groupCfg.rawAciMode,
     });
-    context.plugin(localRetriever, workspace);
+    if (options.enterpriseIndex) {
+      context.plugin(enterpriseRetriever, { repo: task.fixture, searchUrl: options.enterpriseIndex.searchUrl,
+        apiKey: options.enterpriseIndex.apiKey, signal: timeout });
+    } else {
+      context.plugin(localRetriever, workspace);
+    }
     if (customModel) {
       context.set("forgeModel", customModel);
     } else {

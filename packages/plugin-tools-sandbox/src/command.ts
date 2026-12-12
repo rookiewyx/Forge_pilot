@@ -3,7 +3,7 @@ import { pipeline } from "node:stream/promises";
 
 const outputLimit = 128_000;
 const commandEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  !/^(FORGEPILOT_MODEL_|FORGEPILOT_INDEX_API_KEY$|OPENAI_API_KEY$|DEEPSEEK_API_KEY$|ANTHROPIC_API_KEY$|GIT_TOKEN$|GITHUB_TOKEN$|GH_TOKEN$)/i.test(key)));
+  !/^(FORGEPILOT_MODEL_|FORGEPILOT_TEAM_|FORGEPILOT_INDEX_API_KEY$|OPENAI_API_KEY$|DEEPSEEK_API_KEY$|ANTHROPIC_API_KEY$|GIT_TOKEN$|GITHUB_TOKEN$|GH_TOKEN$)/i.test(key)));
 
 export async function command(
   executable: string,

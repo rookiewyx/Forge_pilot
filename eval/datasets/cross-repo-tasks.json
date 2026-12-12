@@ -1,0 +1,94 @@
+[
+  {
+    "id": "cx-01",
+    "fixture": "checkout-service",
+    "category": "cross_module_contract",
+    "difficulty": "medium",
+    "title": "偏远地区订单的配送费重复加收",
+    "description": "偏远地区订单的结账配送费高于报价。基础配送费 8 元、偏远附加费 2 元的订单应收取 10 元配送费，结账却显示 18 元。只有偏远附加费时也应按报价收取配送费。",
+    "reference": {
+      "symbol": "DeliveryQuote",
+      "filePath": "src/delivery.ts"
+    },
+    "bugMutations": [
+      {
+        "path": "src/format.ts",
+        "before": "return quote.deliveryTotalCents;",
+        "after": "return quote.baseCents + quote.deliveryTotalCents;"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cx-01.test.js",
+      "content": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { deliveryLine } from \"../src/format.ts\";\n\ntest(\"cx-01 follows the SDK quote contract\", () => {\n  assert.equal(deliveryLine({ baseCents: 800, remoteCents: 200, deliveryTotalCents: 1000 }), 1000);\n  assert.equal(deliveryLine({ baseCents: 0, remoteCents: 290, deliveryTotalCents: 290 }), 290);\n});\n"
+    }
+  },
+  {
+    "id": "cx-02",
+    "fixture": "checkout-service",
+    "category": "cross_module_contract",
+    "difficulty": "medium",
+    "title": "账户余额抵扣后收银台仍要求全额支付",
+    "description": "客户用账户余额支付一部分账款，收银台仍显示整笔金额待支付。订单金额 46 元、报价确认抵扣 12 元时，只应再收 34 元。报价确认余额覆盖全额时应显示 0 元待支付。",
+    "reference": {
+      "symbol": "PaymentQuote",
+      "filePath": "src/payment.ts"
+    },
+    "bugMutations": [
+      {
+        "path": "src/format.ts",
+        "before": "return quote.totalCents - quote.creditAppliedCents;",
+        "after": "return quote.totalCents;"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cx-02.test.js",
+      "content": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { amountToCollect } from \"../src/format.ts\";\n\ntest(\"cx-02 follows the SDK quote contract\", () => {\n  assert.equal(amountToCollect({ totalCents: 4600, creditAppliedCents: 1200 }), 3400);\n  assert.equal(amountToCollect({ totalCents: 4600, creditAppliedCents: 4600 }), 0);\n});\n"
+    }
+  },
+  {
+    "id": "cx-03",
+    "fixture": "checkout-service",
+    "category": "cross_module_contract",
+    "difficulty": "medium",
+    "title": "预约报价有效期被显示到 1970 年",
+    "description": "结账页收到一份仍然有效的库存预约报价，有效期却显示在 1970 年，客户无法确认该预约。报价生成于 2026 年 1 月 1 日 UTC 零点，有效期两分钟，页面应显示 UTC 零点零二分。其他正常报价也应按服务端记录的时刻展示。",
+    "reference": {
+      "symbol": "ReservationQuote",
+      "filePath": "src/reservation.ts"
+    },
+    "bugMutations": [
+      {
+        "path": "src/format.ts",
+        "before": "return new Date(quote.validUntil * 1000).toISOString();",
+        "after": "return new Date(quote.validUntil).toISOString();"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cx-03.test.js",
+      "content": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { reservationUntil } from \"../src/format.ts\";\n\ntest(\"cx-03 follows the SDK quote contract\", () => {\n  assert.equal(reservationUntil({ validUntil: 1767225720 }), \"2026-01-01T00:02:00.000Z\");\n  assert.equal(reservationUntil({ validUntil: 1782864000 }), \"2026-07-01T00:00:00.000Z\");\n});\n"
+    }
+  },
+  {
+    "id": "cx-04",
+    "fixture": "checkout-service",
+    "category": "cross_module_contract",
+    "difficulty": "medium",
+    "title": "售后页面将不可退款部分计入预计退款",
+    "description": "退货页面对含促销优惠和不可退商品的订单显示了过高的退款金额。商品标价合计 80 元，折扣 8 元，确认不可退款部分 12 元时，预计退款应为 60 元。没有可退款金额的订单应显示 0 元。",
+    "reference": {
+      "symbol": "RefundQuote",
+      "filePath": "src/refund.ts"
+    },
+    "bugMutations": [
+      {
+        "path": "src/format.ts",
+        "before": "return quote.refundableGoodsCents;",
+        "after": "return quote.listGoodsCents;"
+      }
+    ],
+    "oracleTest": {
+      "path": "test/oracle-cx-04.test.js",
+      "content": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { refundableAmount } from \"../src/format.ts\";\n\ntest(\"cx-04 follows the SDK quote contract\", () => {\n  assert.equal(refundableAmount({ listGoodsCents: 8000, refundableGoodsCents: 6000 }), 6000);\n  assert.equal(refundableAmount({ listGoodsCents: 8000, refundableGoodsCents: 0 }), 0);\n});\n"
+    }
+  }
+]

@@ -1,11 +1,12 @@
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { indexedCommitPattern } from "@forgepilot/core-contracts";
 import type { TraceEntry, TraceEvent } from "@forgepilot/core-contracts";
 
 const id = z.uuid();
 const status = z.enum(["queued", "running", "succeeded", "failed", "cancelled", "interrupted"]);
-const eventType = z.enum(["status", "model_request", "model_response", "tool_call", "tool_result", "verification", "guardrail"]);
+const eventType = z.enum(["status", "model_request", "model_response", "tool_call", "tool_result", "verification", "guardrail", "review_decision"]);
 const evidence = z.object({
   kind: z.enum(["build", "test", "lint"]),
   command: z.tuple([z.string()]).rest(z.string()),
@@ -13,6 +14,14 @@ const evidence = z.object({
   durationMs: z.number().int().nonnegative(),
   summary: z.string(),
 });
+const indexedHit = z.object({
+  repo: z.string(), commit: z.string().regex(indexedCommitPattern), filePath: z.string(),
+  line: z.number().int().positive(), snippet: z.string(), kind: z.enum(["definition", "import", "call"]).optional(),
+});
+export const reviewDecisionInput = z.strictObject({
+  status: z.enum(["approved", "rejected"]), note: z.string().trim().max(2000).optional(),
+});
+export const reviewDecisionSchema = reviewDecisionInput.extend({ reviewer: z.string(), decidedAt: z.iso.datetime() });
 const result = z.object({
   summary: z.string(),
   diff: z.string(),
@@ -24,9 +33,13 @@ const result = z.object({
     })),
     baseline: evidence,
     final: z.array(evidence).min(1),
+    impacts: z.array(z.object({ symbol: z.string(), definitions: z.array(indexedHit), callers: z.array(indexedHit) })).optional(),
+    impactNotice: z.string().optional(),
+    decision: reviewDecisionSchema.optional(),
   }).optional(),
 });
-export const taskSpecSchema = z.object({ id, repo: z.string(), description: z.string() });
+export const taskAccessSchema = z.object({ teamId: z.string(), userId: z.string(), repos: z.array(z.string()) });
+export const taskSpecSchema = z.object({ id, repo: z.string(), description: z.string(), access: taskAccessSchema.optional() });
 
 const sequence = z.number().int().positive();
 const fields = { id: sequence, title: z.string(), detail: z.string().optional(), status: status.optional() };
