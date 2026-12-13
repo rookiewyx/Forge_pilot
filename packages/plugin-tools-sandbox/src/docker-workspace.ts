@@ -3,14 +3,14 @@ import { createReadStream } from "node:fs";
 import type { CodeHit, VerificationCommand, VerificationResult } from "@forgepilot/core-contracts";
 import { checked, command } from "./command.ts";
 
-export function summarizeOutput(raw: string, maxChars = 8_000): string {
+export function summarizeOutput(raw: string, maxChars = 8_000, truncated = false): string {
   const trimmed = raw.trim();
   if (trimmed.length <= maxChars) return trimmed;
   const headBudget = Math.floor(maxChars * 0.45);
   const markerReserve = 64;
   const tailBudget = Math.max(1, maxChars - headBudget - markerReserve);
   const omitted = trimmed.length - headBudget - tailBudget;
-  return `${trimmed.slice(0, headBudget)}\n... [已省略中间 ${omitted} 字符日志] ...\n${trimmed.slice(-tailBudget)}`;
+  return `${trimmed.slice(0, headBudget)}\n... [已省略中间 ${truncated ? "至少 " : ""}${omitted} 字符日志] ...\n${trimmed.slice(-tailBudget)}`;
 }
 
 export class DockerWorkspace {
@@ -67,7 +67,7 @@ export class DockerWorkspace {
     ], this.signal);
     return {
       exitCode: result.exitCode,
-      summary: rawTailLimit ? result.output.trim().slice(-rawTailLimit) : summarizeOutput(result.output),
+      summary: rawTailLimit ? result.output.trim().slice(-rawTailLimit) : summarizeOutput(result.output, 8_000, result.truncated),
       durationMs: Math.round(performance.now() - start),
     };
   }

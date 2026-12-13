@@ -161,24 +161,33 @@ export class CodeIndexStore implements SearchBackend {
     return this.readSnapshot(() => this.queryImpact(symbol, repos, limit, definingRepo));
   }
 
-  private queryImpact(symbol: string, repos: readonly string[], limit: number, definingRepo?: string): SymbolImpact {
+  private queryImpact(symbol: string, repos: readonly string[], limit: number, definingRepo?: string,
+    changedFiles?: readonly number[]): SymbolImpact {
     if (!repos.length || (definingRepo && !repos.includes(definingRepo))) return { symbol, definitions: [], callers: [] };
     const scope = definingRepo ? [definingRepo] : repos;
-    const inScope = parameters(scope);
-    const definitions = this.db.prepare(`
-      SELECT f.repo, p.commit_sha AS "commit", f.file_path AS filePath, d.line, d.snippet, 'definition' AS kind
+    const targets = this.db.prepare(`
+      SELECT f.id AS fileId, f.repo, p.commit_sha AS "commit", f.file_path AS filePath, d.line, d.snippet, 'definition' AS kind
       FROM ast_definitions d JOIN indexed_files f ON d.file_id = f.id JOIN repositories p ON p.repo = f.repo
-      WHERE d.symbol = ? AND f.repo IN (${inScope}) ORDER BY f.repo, f.file_path, d.line LIMIT ?
-    `).all(symbol, ...scope, limit) as unknown as IndexedCodeHit[];
+      WHERE d.symbol = ? AND f.repo IN (${parameters(scope)})
+        ${changedFiles ? "AND d.file_id IN (" + parameters(changedFiles) + ")" : ""}
+      ORDER BY f.repo, f.file_path, d.line LIMIT ?
+    `).all(symbol, ...scope, ...(changedFiles ?? []), limit) as unknown as (IndexedCodeHit & { fileId: number })[];
+    const definitions = targets.map(({ fileId, ...hit }) => hit);
     if (!definitions.length) return { symbol, definitions, callers: [] };
+    // Keep references bound to the displayed definitions, including same-named default exports.
+    const targetIds = targets.map(({ fileId }) => fileId);
     const callers = this.db.prepare(`
       SELECT DISTINCT f.repo, p.commit_sha AS "commit", f.file_path AS filePath, r.line, r.snippet, r.kind
       FROM ast_references r JOIN indexed_files f ON r.file_id = f.id JOIN repositories p ON p.repo = f.repo
       WHERE r.symbol = ? AND f.repo IN (${parameters(repos)}) AND EXISTS (
-        SELECT 1 FROM ast_definitions d JOIN indexed_files target ON d.file_id = target.id
+        SELECT 1 FROM indexed_files target
         JOIN repositories origin ON origin.repo = target.repo
-        WHERE d.symbol = r.symbol AND target.repo IN (${inScope}) AND (
-          (r.source_kind = 'package' AND r.source = origin.package_name)
+        WHERE target.id IN (${parameters(targetIds)}) AND (
+          (r.source_kind = 'package' AND r.source = origin.package_name
+            ${changedFiles ? `AND NOT EXISTS (
+              SELECT 1 FROM ast_definitions other JOIN indexed_files sibling ON sibling.id = other.file_id
+              WHERE other.symbol = r.symbol AND sibling.repo = target.repo AND sibling.id <> target.id
+            )` : ""})
           OR (r.source_kind = 'file' AND f.repo = target.repo AND (
             r.source = target.module_path OR r.source || '/index' = target.module_path
             OR (r.source = '' AND target.module_path = 'index')
@@ -186,7 +195,7 @@ export class CodeIndexStore implements SearchBackend {
         )
       )
       ORDER BY (r.kind = 'call') DESC, f.repo, f.file_path, r.line LIMIT ?
-    `).all(symbol, ...repos, ...scope, limit) as unknown as IndexedCodeHit[];
+    `).all(symbol, ...repos, ...targetIds, limit) as unknown as IndexedCodeHit[];
     return { symbol, definitions, callers };
   }
 
@@ -196,15 +205,19 @@ export class CodeIndexStore implements SearchBackend {
       const current = this.db.prepare("SELECT commit_sha FROM repositories WHERE repo = ?").get(repo);
       if (current?.commit_sha !== commit) return null;
       const select = this.db.prepare(`
-        SELECT DISTINCT d.symbol FROM ast_definitions d JOIN indexed_files f ON f.id = d.file_id
+        SELECT DISTINCT d.symbol, d.file_id FROM ast_definitions d JOIN indexed_files f ON f.id = d.file_id
         WHERE f.repo = ? AND f.file_path = ? AND d.line <= ? AND d.end_line >= ? ORDER BY d.symbol LIMIT 5
       `);
-      const symbols = new Set<string>();
-      for (const { filePath, startLine, endLine } of changes) {
-        for (const row of select.all(repo, filePath, endLine, startLine)) symbols.add(row.symbol as string);
-        if (symbols.size >= 5) break;
+      const symbols = new Map<string, Set<number>>();
+      for (const { filePath, startLine, endLine, insertionAfter } of changes) {
+        // For an insertion, the export must span both sides of the gap.
+        for (const row of select.all(repo, filePath, endLine, insertionAfter ? startLine + 1 : startLine)) {
+          const name = row.symbol as string;
+          if (!symbols.has(name) && symbols.size < 5) symbols.set(name, new Set());
+          symbols.get(name)?.add(row.file_id as number);
+        }
       }
-      return [...symbols].slice(0, 5).map((symbol) => this.queryImpact(symbol, repos, 3, repo));
+      return [...symbols].map(([symbol, files]) => this.queryImpact(symbol, repos, 3, repo, [...files]));
     });
   }
 

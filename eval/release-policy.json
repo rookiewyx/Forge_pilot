@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "minG2PassRate": 0.8,
+  "maxG2MeanTokens": 60000,
+  "maxPassRateDrop": 0.05,
+  "budget": {
+    "maxSteps": 20,
+    "maxTokens": 100000,
+    "timeoutMs": 300000,
+    "repeatedFailureLimit": 3
+  }
+}

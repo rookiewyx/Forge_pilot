@@ -10,7 +10,7 @@
     "start": "node --env-file-if-exists=.env apps/server/src/main.ts",
     "build": "npm run typecheck && vite build --config apps/web/vite.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/m1.test.ts",
+    "test": "node --test tests/m1.test.ts tests/eval.test.ts tests/release.test.ts",
     "test:docker": "node --test tests/docker.test.ts",
     "test:m2": "node --test tests/m2.test.ts",
     "index:build": "node --env-file-if-exists=.env services/code-index-service/src/indexer.ts",
@@ -19,6 +19,9 @@
     "eval": "node --env-file-if-exists=.env eval/src/run-benchmark.ts",
     "eval:validate": "node eval/src/run-benchmark.ts --validate-dataset",
     "eval:smoke": "node eval/src/run-benchmark.ts --smoke",
+    "check:m25": "npm run build && npm test && npm run test:docker && npm run test:m2 && npm run eval:validate -- --concurrency 3 && npm run eval:smoke && npm run eval:m2 -- --validate && npm run eval:m2",
+    "eval:gate": "node eval/src/run-release.ts",
+    "eval:release": "npm run check:m25 && node --env-file-if-exists=.env eval/src/run-release.ts --verify-image",
     "sandbox:build": "docker build -f docker/sandbox-worker.Dockerfile -t forgepilot-sandbox:m1 ."
   },
   "devDependencies": {

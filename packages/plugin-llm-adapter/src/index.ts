@@ -43,17 +43,32 @@ export function wrapStreamWithTransientRetry(
   baseStream: ForgeModel["stream"],
   { maxAttempts = 4, baseDelayMs = 1_500 }: { maxAttempts?: number; baseDelayMs?: number } = {},
 ): ForgeModel["stream"] {
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) throw new Error("模型重试次数必须为正整数");
   return (activeModel, context, options) => {
     const out = createAssistantMessageEventStream();
+    const failure = (cause: unknown): AssistantMessageEvent => {
+      const reason = options?.signal?.aborted ? "aborted" : "error";
+      return { type: "error", reason, error: {
+        role: "assistant", content: [], model: activeModel.id, provider: activeModel.provider, api: activeModel.api,
+        stopReason: reason, errorMessage: cause instanceof Error ? cause.message : String(cause),
+        usage: { ...cost, totalTokens: 0, cost: { ...cost, total: 0 } }, timestamp: Date.now(),
+      } };
+    };
     void (async () => {
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-        const candidate = baseStream(activeModel, context, {
-          maxRetries: 2,
-          ...options,
-        });
         const buffered: AssistantMessageEvent[] = [];
-        for await (const event of candidate) {
-          buffered.push(event);
+        try {
+          options?.signal?.throwIfAborted();
+          const candidate = baseStream(activeModel, context, { maxRetries: 2, ...options });
+          for await (const event of candidate) {
+            buffered.push(event);
+            if (event.type === "done" || event.type === "error") break;
+          }
+          const last = buffered.at(-1);
+          if (last?.type !== "done" && last?.type !== "error") throw new Error("Premature close of model stream");
+        } catch (cause) {
+          buffered.length = 0;
+          buffered.push(failure(cause));
         }
         const terminal = buffered.at(-1);
         const errorMessage = terminal?.type === "error" ? terminal.error.errorMessage : undefined;
@@ -66,8 +81,9 @@ export function wrapStreamWithTransientRetry(
           try {
             await abortableDelay(Math.min(baseDelayMs * (2 ** attempt), 10_000), options?.signal);
             continue;
-          } catch {
-            // Aborted during retry backoff; fall through and emit terminal event.
+          } catch (cause) {
+            out.push(failure(cause));
+            return;
           }
         }
 
@@ -76,7 +92,7 @@ export function wrapStreamWithTransientRetry(
         }
         return;
       }
-    })();
+    })().catch((cause) => out.push(failure(cause)));
     return out;
   };
 }

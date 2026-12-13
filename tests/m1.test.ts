@@ -198,6 +198,13 @@ test("sandbox worker supports file listing, paginated line-numbered reads, CRLF 
   assert.notEqual(ambiguous.code, 0);
   assert.match(ambiguous.stderr, /匹配到 5 处（位于第 1, 3, 5, 7, 9 行）/);
 
+  const overlapPath = join(workspace.path, "src", "overlap.ts");
+  await writeFile(overlapPath, "aaa");
+  const overlap = await invokeWorker("replace", { path: "src/overlap.ts", before: "aa", after: "X" });
+  assert.notEqual(overlap.code, 0);
+  assert.match(overlap.stderr, /匹配到 2 处/);
+  assert.equal(await readFile(overlapPath, "utf8"), "aaa");
+
   const crlfPatch = await invokeWorker("replace", {
     path: "src/sample.ts",
     before: "const v1 = TARGET;\nconst v2 = 1;",
@@ -414,4 +421,24 @@ test("wrapStreamWithTransientRetry transparently recovers from mid-stream ECONNR
   assert.equal(attempts, 2);
   assert.equal(finalMsg.stopReason, "stop");
   assert.deepEqual(finalMsg.content, [{ type: "text", text: "recovered response" }]);
+});
+
+test("stream retry settles throws, premature closes and cancellation exactly once", { timeout: 4000 }, async () => {
+  const model = createScriptedModel([]).model;
+  const ctx = { messages: [] } as unknown as Parameters<ForgeModel["stream"]>[1];
+  let attempts = 0;
+  const retry = wrapStreamWithTransientRetry(() => {
+    if (++attempts === 1) throw new Error("ECONNRESET");
+    const stream = createAssistantMessageEventStream();
+    stream.end();
+    return stream;
+  }, { maxAttempts: 2, baseDelayMs: 1 });
+  const failed = await retry(model, ctx).result();
+  assert.equal(failed.stopReason, "error");
+  assert.match(failed.errorMessage!, /Premature close/);
+  assert.equal(attempts, 2);
+  const cancelled = await retry(model, ctx, { signal: AbortSignal.abort() }).result();
+  assert.equal(cancelled.stopReason, "aborted");
+  assert.equal(attempts, 2);
+  assert.throws(() => wrapStreamWithTransientRetry(retry, { maxAttempts: 0 }));
 });

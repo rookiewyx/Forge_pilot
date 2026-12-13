@@ -72,7 +72,8 @@ function findOccurrences(haystack, needle) {
     const idx = haystack.indexOf(needle, pos);
     if (idx === -1) break;
     indices.push(idx);
-    pos = idx + Math.max(1, needle.length);
+    // Overlapping occurrences still make the edit ambiguous ("aa" in "aaa").
+    pos = idx + 1;
   }
   return indices;
 }

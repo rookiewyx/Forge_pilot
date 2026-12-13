@@ -44,6 +44,8 @@ export interface IndexedChange {
   filePath: string;
   startLine: number;
   endLine: number;
+  /** A zero-length Git hunk inserts between this baseline line and the next. */
+  insertionAfter?: true;
 }
 
 export const maxIndexResponseBytes = 64_000;
@@ -130,9 +132,15 @@ export interface TaskResult {
 }
 
 export type TraceEventType = "status" | "model_request" | "model_response" | "tool_call" | "tool_result" | "verification" | "guardrail" | "review_decision";
+export const guardrailKinds = ["verification_required", "file_thrash", "repeated_failure", "steps", "tokens", "timeout"] as const;
 
 export interface TraceEntry {
   eventType: TraceEventType;
+  toolSucceeded?: boolean;
+  verificationKind?: VerificationKind;
+  guardrailKind?: typeof guardrailKinds[number];
+  reference?: { repo: string; filePath: string; hasContent: boolean };
+  modelError?: boolean;
   title: string;
   detail?: string;
   status?: TaskStatus;

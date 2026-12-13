@@ -12,9 +12,13 @@ export async function collectReviewImpact(
     for (const filePath of paths.filter((path) => /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(path) && isIndexFilePath(path))) {
       const diff = await workspace.diff(filePath);
       for (const match of diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/gm)) {
-        const startLine = Math.max(1, Number(match[1]));
+        const startLine = Number(match[1]);
         const count = Number(match[2] ?? 1);
-        changes.push({ filePath, startLine, endLine: startLine + Math.max(0, count - 1) });
+        // An insertion before the first line cannot lie inside a baseline export.
+        if (startLine === 0) continue;
+        changes.push(count === 0
+          ? { filePath, startLine, endLine: startLine, insertionAfter: true }
+          : { filePath, startLine, endLine: startLine + count - 1 });
         if (changes.length > maxIndexChanges) {
           return { impactNotice: "改动范围超过自动影响分析上限，请人工检查跨仓调用。" };
         }
@@ -25,7 +29,7 @@ export async function collectReviewImpact(
     return {
       impacts,
       impactNotice: impacts.length
-        ? "影响面来自基线提交中已索引的导出和引用。"
+        ? "按基线改动位置列出部分静态引用。包内同名导出和复杂重导出需人工复核。"
         : "已索引的基线中未找到与改动行重叠的导出符号。",
     };
   } catch {

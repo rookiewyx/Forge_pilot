@@ -16,8 +16,9 @@ const oneLine = (length: number) => z.string().max(length).refine(validIndexQuer
 const searchInput = z.strictObject({ query: oneLine(160), repos, limit: z.number().int().min(1).max(12).default(12) });
 const symbolInput = z.strictObject({ symbol: oneLine(120), repos, definingRepo: repoId.optional() });
 const changesInput = z.strictObject({ repo: repoId, commit, repos, changes: z.array(z.strictObject({
-  filePath: path, startLine: line, endLine: line,
-}).refine((range) => range.endLine >= range.startLine)).min(1).max(maxIndexChanges) });
+  filePath: path, startLine: line, endLine: line, insertionAfter: z.literal(true).optional(),
+}).refine(({ startLine, endLine, insertionAfter }) =>
+  insertionAfter ? startLine === endLine : endLine >= startLine)).min(1).max(maxIndexChanges) });
 const impactInput = z.union([symbolInput, changesInput]);
 const fileInput = z.strictObject({
   repo: repoId, filePath: path, repos, commit: commit.optional(), startLine: line.optional(), endLine: line.optional(),

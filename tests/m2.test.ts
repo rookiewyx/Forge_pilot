@@ -7,11 +7,12 @@ import test from "node:test";
 import { Context } from "cordis";
 import type { TraceEntry } from "@forgepilot/core-contracts";
 import { enterpriseRetriever } from "@forgepilot/plugin-retriever-enterprise";
-import { checked, command } from "@forgepilot/plugin-tools-sandbox";
+import { checked, command, DockerWorkspace } from "@forgepilot/plugin-tools-sandbox";
 import { createApp } from "../apps/server/src/app.ts";
 import { runWithDocker } from "../apps/server/src/harness.ts";
 import type { TaskRun } from "../apps/server/src/harness.ts";
 import { parseProjectConfig } from "../apps/server/src/project-config.ts";
+import { collectReviewImpact } from "../apps/server/src/review-impact.ts";
 import { buildScriptedModel } from "../eval/src/smoke-models.ts";
 import { indexRepositories } from "../services/code-index-service/src/indexer.ts";
 import { createCodeIndexApp } from "../services/code-index-service/src/server.ts";
@@ -130,6 +131,49 @@ test("committed snapshots support bounded search, AST impact and authorized pagi
       (async function* () { throw new Error("index interrupted"); })()), /index interrupted/);
     assert.equal((await post("/search", { query: "replacement", repos: ["demo/pricing"] })).json().hits.length, 1);
   } finally {
+    await api.close();
+    store.close();
+  }
+});
+
+test("review impact stays on the changed module and distinguishes insertions inside and between exports", async () => {
+  await using tmp = await mkdtempDisposable(join(tmpdir(), "forgepilot-m2-impact-"));
+  const repo = "demo/app";
+  const filePath = "src/b.ts";
+  const commit = await seed(tmp.path, "@demo/app", {
+    "src/a.ts": "export default function A() { return 1; }",
+    [filePath]: "export default function B() {\n  return 2;\n}\nexport const price = 3;\n",
+    "src/ui.ts": "import A from './a';\nimport B from './b';\nA();\nB();",
+    "src/ambiguous.ts": "import App from '@demo/app';\nApp();",
+  });
+  const store = new CodeIndexStore(":memory:");
+  const api = createCodeIndexApp({ store, allowedRepos: [repo], apiKey: "index-test" });
+  const ctx = new Context();
+  const auth = { userId: "u", teamId: "demo", allowedRepos: [repo], canWriteCode: true, canRunShell: true };
+  const workspace = new DockerWorkspace(repo, signal());
+  async function review(header: string) {
+    workspace.diff = async () => header + "\n+extra();\n";
+    return collectReviewImpact(ctx.forgeRetriever, workspace, commit, [filePath], auth, signal());
+  }
+  try {
+    await indexRepositories(store, [{ id: repo, path: tmp.path }]);
+    const address = await api.listen({ host: "127.0.0.1", port: 0 });
+    ctx.plugin(enterpriseRetriever, { repo, searchUrl: address + "/search", apiKey: "index-test", signal: signal() });
+    await ctx.start();
+    const changed = (await review("@@ -2 +2 @@")).impacts!;
+    assert.deepEqual(changed.map(({ symbol }) => symbol), ["default"]);
+    assert.deepEqual(changed[0].definitions.map((hit) => hit.filePath), [filePath]);
+    assert.deepEqual(changed[0].callers.map((hit) => [hit.filePath, hit.line]), [["src/ui.ts", 4], ["src/ui.ts", 2]]);
+    const both = store.traceChanges(repo, commit, ["src/a.ts", filePath].map((filePath) =>
+      ({ filePath, startLine: 1, endLine: 1 })), [repo]);
+    assert.deepEqual(both?.[0].definitions.map((hit) => hit.filePath), ["src/a.ts", filePath]);
+    assert.deepEqual((await review("@@ -1,0 +2 @@")).impacts, changed);
+    assert.deepEqual(await review("@@ -0,0 +1 @@"), {});
+    for (const header of ["@@ -3,0 +4 @@", "@@ -4,0 +5 @@"]) {
+      assert.deepEqual((await review(header)).impacts, [], header);
+    }
+  } finally {
+    await ctx.stop();
     await api.close();
     store.close();
   }

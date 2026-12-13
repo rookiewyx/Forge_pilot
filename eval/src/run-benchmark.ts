@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { isTransientModelError } from "@forgepilot/plugin-llm-adapter";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { addRecord, loadRecords, saveRecords } from "./checkpoints.ts";
+import { createManifest, bindManifest, policy, runIdSchema } from "./manifest.ts";
 import type { ModelConfig } from "@forgepilot/plugin-llm-adapter";
 import { JsonlTraceStore } from "../../apps/server/src/trace-store.ts";
 import { executeTaskAblationRun, validateDatasetTaskInDocker } from "./ablation-harness.ts";
 import type { EvalBudget } from "./ablation-harness.ts";
 import { loadBenchmarkTasks } from "./dataset.ts";
 import { generateAblationMarkdownReport } from "./report.ts";
-import { ablationGroupSchema, taskRunRecordSchema } from "./schema.ts";
+import { ablationGroupSchema } from "./schema.ts";
 import type { AblationGroup, BenchmarkTask, TaskRunRecord } from "./schema.ts";
 import { createSmokeModel } from "./smoke-models.ts";
 
@@ -28,37 +30,32 @@ async function runPool<T, R>(items: readonly T[], concurrency: number, worker: (
     }
   }
   const workers = Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, () => runner());
-  await Promise.all(workers);
+  const completed = await Promise.allSettled(workers);
+  const failure = completed.find((item) => item.status === "rejected");
+  if (failure) throw failure.reason;
   return results;
 }
 
-async function loadExistingRecords(summaryFile: string): Promise<Map<string, TaskRunRecord>> {
-  const existing = new Map<string, TaskRunRecord>();
-  let raw: string;
-  try {
-    raw = await readFile(summaryFile, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return existing;
-    throw err;
-  }
-  let droppedTransient = 0;
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const parsed = taskRunRecordSchema.safeParse(JSON.parse(line));
-    if (parsed.success) {
-      if (!parsed.data.passed && isTransientModelError(parsed.data.failureReason)) {
-        droppedTransient += 1;
-        continue;
-      }
-      existing.set(`${parsed.data.group}:${parsed.data.taskId}`, parsed.data);
+function integer(value: string, min: number, max = Number.MAX_SAFE_INTEGER) {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < min || number > max) throw new Error("参数超出范围 " + value);
+  return number;
+}
+
+function lockRun(directory: string) {
+  const lock = join(directory, "runner.lock");
+  if (existsSync(lock)) {
+    const pid = integer(readFileSync(lock, "utf8"), 1);
+    try {
+      process.kill(pid, 0);
+      throw new Error("已有评测进程在运行 " + pid);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      unlinkSync(lock);
     }
   }
-  if (droppedTransient > 0) {
-    const cleaned = [...existing.values()].map((rec) => JSON.stringify(rec)).join("\n");
-    await writeFile(summaryFile, cleaned ? cleaned + "\n" : "", "utf8");
-    console.log(`已从历史检查点中自动剔除 ${droppedTransient} 条因网关网络抖动(ECONNRESET/超时)污染的记录，将自动补跑。`);
-  }
-  return existing;
+  writeFileSync(lock, String(process.pid), { flag: "wx" });
+  return { [Symbol.dispose]() { unlinkSync(lock); } };
 }
 
 async function runDatasetValidation(tasks: readonly BenchmarkTask[], image: string, concurrency: number): Promise<void> {
@@ -149,15 +146,15 @@ async function main(): Promise<void> {
       tasks: { type: "string" },
       limit: { type: "string" },
       concurrency: { type: "string", default: "1" },
-      "max-steps": { type: "string", default: "20" },
-      "max-tokens": { type: "string", default: "100000" },
+      "max-steps": { type: "string", default: String(policy.budget.maxSteps) },
+      "max-tokens": { type: "string", default: String(policy.budget.maxTokens) },
       "lite-model": { type: "string" },
     },
   });
 
   const env = process.env;
   const image = env.FORGEPILOT_SANDBOX_IMAGE || "forgepilot-sandbox:m1";
-  const concurrency = Math.max(1, Number.parseInt(values.concurrency!, 10) || 2);
+  const concurrency = integer(values.concurrency!, 1, 16);
   const allTasks = await loadBenchmarkTasks();
 
   if (values["validate-dataset"]) {
@@ -192,44 +189,46 @@ async function main(): Promise<void> {
     .split(",")
     .map((g) => ablationGroupSchema.parse(g.trim()));
 
+  if (new Set(groups).size !== groups.length) throw new Error("评测组重复");
   if (groups.includes("G3") && !liteModel) {
     throw new Error("启用了 G3 跨模型对照组，请通过 --lite-model <id> 或环境变量 FORGEPILOT_LITE_MODEL_ID 指定轻量模型 ID。");
   }
 
   let selectedTasks = allTasks;
-  if (values.tasks) {
-    const allow = new Set(values.tasks.split(",").map((s) => s.trim()).filter(Boolean));
+  if (values.tasks !== undefined) {
+    const requested = values.tasks.split(",").map((s) => s.trim());
+    const allow = new Set(requested);
+    if (requested.length !== allow.size || requested.some((id) => !allTasks.some((task) => task.id === id))) {
+      throw new Error("题号重复或不存在，请检查 --tasks");
+    }
     selectedTasks = selectedTasks.filter((t) => allow.has(t.id));
   }
   if (values.limit) {
-    const cap = Number.parseInt(values.limit, 10);
+    const cap = integer(values.limit, 1);
     if (cap > 0) selectedTasks = selectedTasks.slice(0, cap);
   }
   if (selectedTasks.length === 0) {
     throw new Error("筛选后没有任何待执行的评测题目，请检查 --tasks 参数。");
   }
 
-  const runId = values["run-id"]!;
+  const runId = runIdSchema.parse(values["run-id"]);
   const runDir = join(evalRoot, "results", runId);
+  const budget: EvalBudget = { ...policy.budget, maxSteps: integer(values["max-steps"]!, 4),
+    maxTokens: integer(values["max-tokens"]!, 4000) };
+  const current = await createManifest({
+    runId, suite: "ablation", mode: "live", budget, taskIds: selectedTasks.map((task) => task.id),
+    models: Object.fromEntries(groups.map((group) => [group, group === "G3" ? liteModel!.id : primaryModel.id])),
+  }, image, baseURL);
   await mkdir(runDir, { recursive: true });
-  const summaryFile = join(runDir, "summary.jsonl");
-  if (values.fresh) {
-    await writeFile(summaryFile, "", "utf8");
-  }
-
-  const completed = values.fresh ? new Map<string, TaskRunRecord>() : await loadExistingRecords(summaryFile);
+  using lock = lockRun(runDir);
+  const manifest = bindManifest(runDir, current, values.fresh);
+  const completed = loadRecords(runDir, manifest);
   const traceStore = new JsonlTraceStore(join(runDir, "traces"));
   const workRoot = join(runDir, "work");
-  const budget: EvalBudget = {
-    maxSteps: Math.max(4, Number.parseInt(values["max-steps"]!, 10) || 20),
-    maxTokens: Math.max(4_000, Number.parseInt(values["max-tokens"]!, 10) || 100_000),
-    timeoutMs: 300_000,
-    repeatedFailureLimit: 3,
-  };
 
   const jobs: Array<{ group: AblationGroup; task: BenchmarkTask }> = [];
-  for (const group of groups) {
-    for (const task of selectedTasks) {
+  for (const task of selectedTasks) {
+    for (const group of groups) {
       if (!completed.has(`${group}:${task.id}`)) {
         jobs.push({ group, task });
       }
@@ -240,26 +239,29 @@ async function main(): Promise<void> {
     `启动 ForgePilot 消融评测 [${runId}] · 分组=${groups.join(",")} · 题目=${selectedTasks.length} · 待跑=${jobs.length} (断点跳过=${completed.size}) · 并发=${concurrency}`,
   );
 
+  let infraFailures = 0;
   await runPool(jobs, concurrency, async ({ group, task }) => {
+    if (infraFailures >= 3) return;
     const record = await executeTaskAblationRun({
       runId,
       fixturesRoot,
       workRoot,
       traceStore,
-      image,
+      image: manifest.imageId,
+      manifestId: manifest.manifestId,
       budget,
       primaryModel,
       liteModel,
     }, group, task, randomUUID());
 
-    if (!record.passed && isTransientModelError(record.failureReason)) {
-      console.warn(
-        `  [WARN · 网关断连未计入检查点] ${group} · ${task.id} 多次重试后仍遇网络错误: ${record.failureReason}（重跑命令将自动续跑该题）`,
-      );
+    if (record.infraError) {
+      infraFailures++;
+      await appendFile(join(runDir, "infra-errors.jsonl"), JSON.stringify(record) + "\n", "utf8");
+      console.warn("模型调用异常，未计入有效结果 " + group + " · " + task.id + " · " + record.traceId);
       return;
     }
-    completed.set(`${group}:${task.id}`, record);
-    await appendFile(summaryFile, JSON.stringify(record) + "\n", "utf8");
+    addRecord(completed, manifest, record);
+    saveRecords(runDir, completed);
     console.log(
       `  [${record.passed ? "PASS" : "FAIL"}] ${group} · ${task.id} -> ${record.outcome} (${record.steps} steps, ${record.totalTokens} tokens, ${record.durationMs} ms)`,
     );
@@ -268,10 +270,17 @@ async function main(): Promise<void> {
   const allRecords = [...completed.values()].filter(
     (r) => groups.includes(r.group) && selectedTasks.some((t) => t.id === r.taskId),
   );
+  const expected = groups.length * selectedTasks.length;
+  if (completed.size !== expected) {
+    console.warn("结果不完整，已保留 " + completed.size + "/" + expected + " 条记录。请检查模型服务后用原命令续跑。");
+    process.exitCode = 2;
+    return;
+  }
   const markdown = generateAblationMarkdownReport({
     runId,
     tasks: selectedTasks,
     records: allRecords,
+    manifest,
     groups,
   });
 

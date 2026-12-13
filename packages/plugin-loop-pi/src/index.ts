@@ -5,6 +5,7 @@ import type {
   IAgentLoopService,
   IRetrieverService,
   IToolExecutorService,
+  TraceEntry,
   VerificationKind,
   VerificationResult,
 } from "@forgepilot/core-contracts";
@@ -35,7 +36,7 @@ const rawSystemPrompt = [
   "Summarize your change in Chinese.",
 ].join("\n");
 
-function buildSystemPrompt(verificationKinds: readonly VerificationKind[], rawPrompt: boolean, hasReferenceTool: boolean): string {
+export function buildSystemPrompt(verificationKinds: readonly VerificationKind[], rawPrompt: boolean, hasReferenceTool: boolean): string {
   if (rawPrompt) return rawSystemPrompt;
   return [
     "You are repairing a software defect in a repository managed by ForgePilot.",
@@ -136,8 +137,10 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
             startLine: opt(int({ minimum: 1 })),
             endLine: opt(int({ minimum: 1 })),
             commit: opt(str({ minLength: 40, maxLength: 64 })),
-          }), ({ repo: targetRepo, path, startLine, endLine, commit }) =>
-            retriever.readReferenceFile!(targetRepo, path, auth, { startLine, endLine }, commit)),
+          }), async ({ repo: targetRepo, path, startLine, endLine, commit }) => {
+            const text = await retriever.readReferenceFile!(targetRepo, path, auth, { startLine, endLine }, commit);
+            return { text, reference: { repo: targetRepo, filePath: path, hasContent: /^\d+ \| .*\S/m.test(text) } };
+          }),
         ] : []),
         readTool,
         tool("replace_text", "Replace an exact unique occurrence of source text", obj({
@@ -174,7 +177,11 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
         }),
         prepareRequest: async () => {
           budget.signal.throwIfAborted();
-          if (steps >= budget.maxSteps || remainingTokens <= 0) throw new Error("达到 Agent 执行预算");
+          if (steps >= budget.maxSteps || remainingTokens <= 0) {
+            onEvent({ eventType: "guardrail", step: steps, title: "达到 Agent 执行预算",
+              guardrailKind: remainingTokens <= 0 ? "tokens" : "steps" });
+            throw new Error("达到 Agent 执行预算");
+          }
           steps += 1;
           onEvent({
             eventType: "model_request", step: steps, title: `模型请求 #${steps}`,
@@ -190,6 +197,7 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
             gateReminders += 1;
             onEvent({
               eventType: "guardrail",
+              guardrailKind: "verification_required",
               step: steps,
               title: "验证门禁拦截",
               detail: `检测到代码修改尚未通过测试验证，已打回要求执行验证（第 ${gateReminders}/${maxGateReminders} 次）`,
@@ -203,10 +211,10 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
         },
       });
 
-      const stop = (failure: string) => {
+      const stop = (guardrailKind: NonNullable<TraceEntry["guardrailKind"]>, failure: string) => {
         if (guardFailure) return;
         guardFailure = failure;
-        onEvent({ eventType: "guardrail", step: steps, title: "执行熔断", detail: failure });
+        onEvent({ eventType: "guardrail", step: steps, guardrailKind, title: "执行熔断", detail: failure });
         agent.abort();
       };
 
@@ -228,6 +236,10 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
           const durationMs = started === undefined ? null : Math.round(performance.now() - started);
           onEvent({
             eventType: "tool_result", step: steps, toolName: event.toolName,
+            toolSucceeded: !event.isError && (!verification || verification.exitCode === 0),
+            verificationKind: verification?.kind,
+            reference: event.toolName === "read_reference_file" && !event.isError
+              ? (event.result?.details as Pick<TraceEntry, "reference"> | undefined)?.reference : undefined,
             title: `${event.toolName} · ${event.isError || verification?.exitCode ? "失败" : "完成"} · ${durationMs ?? 0} ms`,
             detail: resultText ?? "",
             exitCode: verification?.exitCode,
@@ -236,7 +248,7 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
           toolStart.delete(event.toolCallId);
 
           if (enableFileThrashBreaker && patchDetails && patchDetails.edits >= maxEditsPerFile) {
-            stop(`对文件 ${patchDetails.path} 连续修改 ${patchDetails.edits} 次仍未通过验证，已停止自动修复`);
+            stop("file_thrash", `对文件 ${patchDetails.path} 连续修改 ${patchDetails.edits} 次仍未通过验证，已停止自动修复`);
             return;
           }
           if (verification) {
@@ -245,7 +257,7 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
               editsPerFile.clear();
             }
             if (enableVerificationBreaker && reachedFailureLimit(verification)) {
-              stop(`连续 ${budget.repeatedFailureLimit} 次验证出现相同失败，已停止自动修复`);
+              stop("repeated_failure", `连续 ${budget.repeatedFailureLimit} 次验证出现相同失败，已停止自动修复`);
             }
           }
         }
@@ -258,6 +270,7 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
           remainingTokens -= estimatedTotal;
           onEvent({
             eventType: "model_response",
+            modelError: event.message.stopReason === "error",
             step: steps,
             title: `模型响应 · ${estimatedTotal} tokens`,
             detail,
@@ -265,7 +278,7 @@ function apply(ctx: Context, options: PiLoopOptions = {}): void {
             totalTokens: estimatedTotal,
             durationMs: event.message.durationMs,
           });
-          if (remainingTokens <= 0) stop("达到 Agent Token 总预算");
+          if (remainingTokens <= 0) stop("tokens", "达到 Agent Token 总预算");
         }
       });
 

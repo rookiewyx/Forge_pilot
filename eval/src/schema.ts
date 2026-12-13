@@ -60,6 +60,8 @@ export const benchmarkTaskSchema = z.strictObject({
 export type BenchmarkTask = z.infer<typeof benchmarkTaskSchema>;
 
 export const taskRunRecordSchema = z.strictObject({
+  traceId: z.uuid().optional(),
+  manifestId: z.hash("sha256").optional(),
   runId: z.string().min(1),
   group: ablationGroupSchema,
   modelId: z.string().min(1),
@@ -81,6 +83,7 @@ export const taskRunRecordSchema = z.strictObject({
   visibleExitCodeAfterEdit: z.number().int().nullable(),
   oracleExitCode: z.number().int().nullable(),
   failureReason: z.string().nullable(),
+  infraError: z.boolean().optional(),
   timestamp: z.iso.datetime(),
 });
 export type TaskRunRecord = z.infer<typeof taskRunRecordSchema>;
@@ -98,5 +101,5 @@ export const categoryLabels: Record<DefectCategory, string> = {
   state_machine_edge: "状态机与多分支边界",
   concurrency_resource: "异步竞态与资源泄漏",
   aci_editing_hazard: "高冲突编辑与断言诱惑",
-  oss_historical_bug: "开源库真实历史缺陷",
+  oss_historical_bug: "开源库缺陷模式复现",
 };

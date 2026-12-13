@@ -1,7 +1,7 @@
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { indexedCommitPattern } from "@forgepilot/core-contracts";
+import { guardrailKinds, indexedCommitPattern } from "@forgepilot/core-contracts";
 import type { TraceEntry, TraceEvent } from "@forgepilot/core-contracts";
 
 const id = z.uuid();
@@ -50,6 +50,11 @@ export const traceEventV1Schema = z.object({
   timestamp: z.iso.datetime(),
   step: sequence.nullable(),
   eventType,
+  toolSucceeded: z.boolean().optional(),
+  verificationKind: evidence.shape.kind.optional(),
+  guardrailKind: z.enum(guardrailKinds).optional(),
+  reference: z.object({ repo: z.string(), filePath: z.string(), hasContent: z.boolean() }).optional(),
+  modelError: z.boolean().optional(),
   toolName: z.string().nullable(),
   input: z.json(),
   outputTokens: z.number().int().nonnegative().nullable(),

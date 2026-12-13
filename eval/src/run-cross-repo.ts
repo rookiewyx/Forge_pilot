@@ -4,7 +4,6 @@ import { appendFile, cp, mkdir, mkdtempDisposable, readFile, writeFile } from "n
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { isTransientModelError } from "@forgepilot/plugin-llm-adapter";
 import type { ModelConfig } from "@forgepilot/plugin-llm-adapter";
 import { checked, command } from "@forgepilot/plugin-tools-sandbox";
 import { JsonlTraceStore } from "../../apps/server/src/trace-store.ts";
@@ -13,6 +12,8 @@ import { createCodeIndexApp } from "../../services/code-index-service/src/server
 import { CodeIndexStore } from "../../services/code-index-service/src/store.ts";
 import { executeTaskAblationRun, validateDatasetTaskInDocker } from "./ablation-harness.ts";
 import type { EvalHarnessOptions } from "./ablation-harness.ts";
+import { bindManifest, createManifest, runIdSchema } from "./manifest.ts";
+import { referenceEvidence } from "./reference-evidence.ts";
 import { benchmarkTaskSchema } from "./schema.ts";
 import type { TaskRunRecord } from "./schema.ts";
 import { buildScriptedModel } from "./smoke-models.ts";
@@ -59,24 +60,6 @@ async function seedSdk(directory: string): Promise<void> {
   await git("add", "--all");
   await git("-c", "user.name=ForgePilotEval", "-c", "user.email=eval@forgepilot.invalid",
     "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "SDK quote contract");
-}
-
-function referenceEvidence(trace: JsonlTraceStore, id: string, filePath: string) {
-  let referenceFound = false;
-  let referenceRead = false;
-  for (const event of trace.read(id)) {
-    if (event.eventType !== "tool_result" || !event.detail) continue;
-    if (event.toolName === "read_reference_file") {
-      referenceRead ||= event.detail.startsWith("[跨仓只读参考：" + sdk + "@") && event.detail.includes(" · " + filePath + " |");
-    } else if (event.toolName === "trace_impact" || event.toolName === "search_code") {
-      try {
-        const output = JSON.parse(event.detail);
-        const hits = Array.isArray(output) ? output : output?.definitions;
-        referenceFound ||= Array.isArray(hits) && hits.slice(0, 5).some((hit) => hit?.repo === sdk && hit.filePath === filePath);
-      } catch { /* Failed tool results contain text instead of JSON. */ }
-    }
-  }
-  return { referenceFound, referenceRead };
 }
 
 function renderReport(runId: string, modelId: string, live: boolean, tasks: CrossRepoTask[], records: ComparedRun[]) {
@@ -140,9 +123,13 @@ if (values.validate) {
     primaryModel = { id: env.FORGEPILOT_MODEL_ID, baseURL: env.FORGEPILOT_MODEL_BASE_URL, apiKey: env.FORGEPILOT_MODEL_API_KEY };
   }
   const runId = values["run-id"] ?? "m2-" + (values.live ? "live-" : "scripted-") + randomUUID().slice(0, 8);
-  if (!/^[\w-]{1,80}$/.test(runId)) throw new Error("运行 ID 仅允许 1 至 80 个字母、数字或连接字符");
+  runIdSchema.parse(runId);
   const runDir = join(root, runId);
+  const modelId = primaryModel?.id ?? "m2-scripted";
+  const current = await createManifest({ runId, suite: "cross-repo", mode: values.live ? "live" : "scripted",
+    models: { local: modelId, enterprise: modelId }, taskIds: tasks.map(({ id }) => id), budget }, image, primaryModel?.baseURL);
   await mkdir(runDir);
+  const manifest = bindManifest(runDir, current);
   const traceStore = new JsonlTraceStore(join(runDir, "traces"));
   const sdkDir = join(scratch.path, sdk);
   await seedSdk(sdkDir);
@@ -162,15 +149,17 @@ if (values.validate) {
     for (const task of tasks) {
       for (const condition of conditions) {
         const options: EvalHarnessOptions = {
-          runId, fixturesRoot, workRoot: scratch.path, traceStore, image, budget, primaryModel,
+          runId, manifestId: manifest.manifestId, fixturesRoot, workRoot: scratch.path, traceStore,
+          image: manifest.imageId, budget, primaryModel,
           enterpriseIndex: condition === "enterprise" ? enterpriseIndex : undefined,
           customModelFactory: values.live ? undefined : () => createScriptedModel(task, condition),
         };
         for (const attempt of [1, 2]) {
           const traceId = randomUUID();
           const result = await executeTaskAblationRun(options, "G2", task, traceId);
-          const infraError = !result.passed && isTransientModelError(result.failureReason);
-          const row = { ...result, condition, traceId, infraError, ...referenceEvidence(traceStore, traceId, task.reference.filePath) };
+          const infraError = result.infraError === true;
+          const evidence = referenceEvidence(traceStore.read(traceId), sdk, task.reference.filePath);
+          const row = { ...result, condition, traceId, infraError, ...evidence };
           if (infraError && attempt === 1) {
             console.warn(condition + " · " + task.id + " · 基础设施错误，补跑一次");
             await appendFile(join(runDir, "retries.jsonl"), JSON.stringify(row) + "\n", "utf8");
@@ -184,7 +173,8 @@ if (values.validate) {
         }
       }
     }
-    await writeFile(join(runDir, "report.md"), renderReport(runId, primaryModel?.id ?? "m2-scripted", values.live, tasks, records), "utf8");
+    await writeFile(join(runDir, "report.md"), renderReport(runId, modelId, values.live, tasks, records)
+      + "\n版本清单 " + manifest.manifestId + "\n", "utf8");
     if (!values.live) {
       assert.ok(records.filter((record) => record.condition === "enterprise")
         .every((record) => record.passed && record.referenceFound && record.referenceRead), "企业索引冒烟失败");

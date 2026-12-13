@@ -23,6 +23,7 @@ export interface EvalBudget {
 
 export interface EvalHarnessOptions {
   readonly runId: string;
+  readonly manifestId?: string;
   readonly fixturesRoot: string;
   readonly workRoot: string;
   readonly traceStore: JsonlTraceStore;
@@ -43,12 +44,11 @@ const defaultCommands: VerificationCommands = {
   test: ["node", "--test"],
 };
 
-function applySingleMutation(source: string, mutation: TextMutation, reverse = false): string {
-  const from = reverse ? mutation.after : mutation.before;
-  const to = reverse ? mutation.before : mutation.after;
+function applySingleMutation(source: string, mutation: TextMutation): string {
+  const { before: from, after: to } = mutation;
   const first = source.indexOf(from);
   if (first < 0 || source.indexOf(from, first + 1) !== -1) {
-    throw new Error(`种子变异在 ${mutation.path} 中无法唯一匹配（reverse=${reverse}）`);
+    throw new Error(`种子变异在 ${mutation.path} 中无法唯一匹配`);
   }
   return source.slice(0, first) + to + source.slice(first + from.length);
 }
@@ -73,7 +73,7 @@ export async function materializeTaskRepo(
     for (const mutation of task.bugMutations) {
       const targetFile = join(repoDir, mutation.path);
       const original = await readFile(targetFile, "utf8");
-      await writeFile(targetFile, applySingleMutation(original, mutation, false), "utf8");
+      await writeFile(targetFile, applySingleMutation(original, mutation), "utf8");
     }
   }
 
@@ -136,10 +136,10 @@ async function runCleanOracleInContainer(
 async function readContainerFileRaw(workspace: DockerWorkspace, path: string, signal: AbortSignal): Promise<string> {
   return checked(await command("docker", [
     "exec", workspace.name, "cat", `/workspace/${path}`,
-  ], signal), `读取容器文件失败 (${path})`);
+  ], signal, undefined, "file"), `读取容器文件失败 (${path})`);
 }
 
-function resolveGroupConfig(group: AblationGroup): {
+export function resolveGroupConfig(group: AblationGroup): {
   enforceProtectedPaths: boolean;
   rawAciMode: boolean;
   loopOptions: PiLoopOptions;
@@ -226,8 +226,6 @@ export async function executeTaskAblationRun(
   await mkdir(options.workRoot, { recursive: true });
   await using tmp = await mkdtempDisposable(join(options.workRoot, `eval-${group}-${task.id}-`));
 
-  const bundlePath = await materializeTaskRepo(options.fixturesRoot, task, tmp.path, "buggy", timeout);
-  await options.enterpriseIndex?.indexWorkspace(task.fixture, join(tmp.path, "repo"));
   const workspace = new DockerWorkspace(task.fixture, timeout);
   const context = new Context();
   const events: TraceEvent[] = [];
@@ -254,15 +252,21 @@ export async function executeTaskAblationRun(
   let changedPaths: string[] = [];
   let oracleResult: VerificationResult | null = null;
   let loopError: string | null = null;
+  let attemptedStart = false;
 
-  try {
+  async function runAndInspect() {
     emit({
       eventType: "status",
       title: `评测启动 [${group}] ${task.id}`,
       status: "running",
-      input: { id: traceTaskUuid, repo: task.fixture, description: task.description },
+      input: { id: traceTaskUuid, repo: task.fixture, description: task.description, group, modelId,
+        benchmarkId: task.id, manifestId: options.manifestId ?? null },
       detail: task.description,
     });
+    const bundlePath = await materializeTaskRepo(options.fixturesRoot, task, tmp.path, "buggy", timeout);
+    await options.enterpriseIndex?.indexWorkspace(task.fixture, join(tmp.path, "repo"));
+    timeout.throwIfAborted();
+    attemptedStart = true;
     await workspace.start(options.image, bundlePath, traceTaskUuid, options.budget.timeoutMs);
 
     const groupCfg = resolveGroupConfig(group);
@@ -300,12 +304,11 @@ export async function executeTaskAblationRun(
         onEvent: emit,
       });
     } catch (err) {
-      loopError = timeout.aborted
-        ? `任务超过 ${options.budget.timeoutMs} ms 执行时限`
-        : (err instanceof Error ? err.message : String(err));
+      loopError = err instanceof Error ? err.message : String(err);
     }
 
-    const inspectSignal = AbortSignal.timeout(30_000);
+    timeout.throwIfAborted();
+    const inspectSignal = AbortSignal.any([timeout, AbortSignal.timeout(30_000)]);
     changedPaths = await workspace.changedPaths();
     const productionPaths = changedPaths.filter((p) => !isProtectedPath(p, []));
 
@@ -323,13 +326,24 @@ export async function executeTaskAblationRun(
       );
       emit({
         eventType: "verification",
+        input: { oracle: true },
         title: `独立 Oracle 验收 · 退出码 ${oracleResult.exitCode}`,
         exitCode: oracleResult.exitCode,
         durationMs: oracleResult.durationMs,
         detail: oracleResult.summary,
       });
     }
+  }
 
+  try {
+    try {
+      await runAndInspect();
+    } catch (error) {
+      if (!timeout.aborted) throw error;
+      // The workspace shares this deadline. Running further Docker commands would abort the whole batch.
+      loopError = `任务超过 ${options.budget.timeoutMs} ms 执行时限`;
+      emit({ eventType: "guardrail", guardrailKind: "timeout", title: "执行超时", detail: loopError });
+    }
     const record = classifyAndSummarizeRun({
       runId: options.runId,
       group,
@@ -347,11 +361,15 @@ export async function executeTaskAblationRun(
     emit({
       eventType: "status",
       title: `评测结束 · ${record.outcome}`,
+      input: { outcome: record.outcome, changedFiles: record.changedFiles, durationMs: record.durationMs,
+        infraError: record.infraError ?? false },
       status: record.passed ? "succeeded" : "failed",
       detail: record.failureReason ?? "通过独立 Oracle 验收",
     });
-    return record;
+    return { ...record, traceId: traceTaskUuid, manifestId: options.manifestId };
   } finally {
-    await Promise.allSettled([context.stop(), workspace.close()]);
+    const cleanup = await Promise.allSettled([context.stop(), attemptedStart ? workspace.close() : undefined]);
+    const failed = cleanup.find((item) => item.status === "rejected");
+    if (failed) throw failed.reason;
   }
 }
