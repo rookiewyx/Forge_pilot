@@ -1,12 +1,12 @@
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { guardrailKinds, indexedCommitPattern } from "@forgepilot/core-contracts";
+import { guardrailKinds, indexedCommitPattern, taskStatuses, traceEventTypes } from "@forgepilot/core-contracts";
 import type { TraceEntry, TraceEvent } from "@forgepilot/core-contracts";
 
 const id = z.uuid();
-const status = z.enum(["queued", "running", "succeeded", "failed", "cancelled", "interrupted"]);
-const eventType = z.enum(["status", "model_request", "model_response", "tool_call", "tool_result", "verification", "guardrail", "review_decision"]);
+const status = z.enum(taskStatuses);
+const eventType = z.enum(traceEventTypes);
 const evidence = z.object({
   kind: z.enum(["build", "test", "lint"]),
   command: z.tuple([z.string()]).rest(z.string()),
@@ -38,7 +38,8 @@ const result = z.object({
     decision: reviewDecisionSchema.optional(),
   }).optional(),
 });
-export const taskAccessSchema = z.object({ teamId: z.string(), userId: z.string(), repos: z.array(z.string()) });
+export const taskAccessSchema = z.object({ teamId: z.string(), userId: z.string(), repos: z.array(z.string()),
+  workspaceKey: z.hash("sha256").optional() });
 export const taskSpecSchema = z.object({ id, repo: z.string(), description: z.string(), access: taskAccessSchema.optional() });
 
 const sequence = z.number().int().positive();

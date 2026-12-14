@@ -10,6 +10,8 @@ import { enterpriseRetriever } from "@forgepilot/plugin-retriever-enterprise";
 import { localRetriever } from "@forgepilot/plugin-retriever-local";
 import { checked, command, DockerWorkspace, isProtectedPath, sandboxTools } from "@forgepilot/plugin-tools-sandbox";
 import type { ProjectPolicy } from "./project-config.ts";
+import type { MemoryExample, TriageResult } from "@forgepilot/core-contracts";
+import { agentTask } from "./task-memory.ts";
 import { collectReviewImpact } from "./review-impact.ts";
 
 export interface ProjectConfig {
@@ -25,6 +27,8 @@ export interface ProjectConfig {
 
 export interface TaskRun {
   task: TaskSpec;
+  triage?: TriageResult;
+  examples?: MemoryExample[];
   auth: AuthContext;
   signal: AbortSignal;
   emit: (event: TraceEntry) => void;
@@ -68,7 +72,7 @@ async function prepareBundle(project: ProjectConfig, directory: string, signal: 
 }
 
 export function runWithDocker(project: ProjectConfig) {
-  return async ({ task, auth, signal: cancel, emit }: TaskRun): Promise<TaskResult> => {
+  return async ({ task, auth, triage, examples, signal: cancel, emit }: TaskRun): Promise<TaskResult> => {
     requireRepo(auth, project.repo, task.repo);
     const { budget, commands, retrieval, protectedPaths } = project.policy;
     const timeout = AbortSignal.timeout(budget.timeoutMs);
@@ -109,7 +113,8 @@ export function runWithDocker(project: ProjectConfig) {
       }
       const baseline = await verify("test", "baseline");
       const summary = await context.forgeAgentLoop.run({
-        task, auth, budget: { ...budget, signal }, onEvent: emit,
+        task: agentTask(task, triage, examples),
+        auth, budget: { ...budget, signal }, onEvent: emit,
       });
       const diff = await workspace.diff();
       if (!diff.trim()) throw new Error("本次执行没有生成代码差异");

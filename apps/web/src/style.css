@@ -83,6 +83,15 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: .85em; backgro
 .trace-actions { display: flex; align-items: center; gap: 8px; }
 .status { white-space: nowrap; border-radius: 6px; background: #eaf0ff; color: #2846a0; padding: 5px 9px; font-size: .875rem; }
 .status.succeeded { color: #146045; background: #e4f6ee; }
+.status.waiting_input { color: #794311; background: #fff1d3; }
+.clarification { margin-bottom: 16px; padding: 16px; border: 1px solid #d5dff5; border-radius: 9px; background: #f6f9ff; }
+.clarification h3 { margin: 0; font-size: 1rem; }
+.clarification p { font-size: .9rem; color: var(--muted); line-height: 1.6; margin-top: 8px; }
+.clarification .original { white-space: pre-wrap; overflow-wrap: anywhere; }
+.clarification label { margin-top: 14px; }
+.clarification textarea { margin-top: 6px; min-height: 62px; font-weight: 400; }
+.clarification .editor-foot, .trace-head { flex-wrap: wrap; }
+.memory-notice { color: var(--muted); font-size: .82rem; margin-top: 10px; line-height: 1.6; }
 .status.failed { color: #9b2833; background: #fff0f1; }
 .status.cancelled, .status.interrupted { color: #505d70; background: #eef1f6; }
 .telemetry-pill { font-size: .78rem; font-variant-numeric: tabular-nums; color: #3f5270; background: #edf2fa; padding: 2px 7px; border-radius: 5px; }

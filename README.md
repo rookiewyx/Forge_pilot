@@ -12,9 +12,14 @@ flowchart LR
     E["企业索引 HTTP 适配<br/>SQLite Trigram + Tree-sitter WASM"]
     D["一次性 Docker 沙箱<br/>检出 · 编辑 · 构建与测试"]
     T["版本化 JSONL<br/>轨迹 · 评审卡 · 历史回放"]
-    B["本地模型 Triage · 规划"]
+    B["Pi AI 工单分析<br/>分类 · 提取 · 权限过滤"]
+    M["已采纳的修复记录<br/>SQLite 或 PostgreSQL + pgvector"]
     UI -->|缺陷描述| H
-    B -.-> H
+    H -->|工单与补充| B
+    B -->|分析结果| H
+    H -->|缺参追问| UI
+    H -->|通过验证并经人工采纳| M
+    M -->|同团队且仓库授权匹配| H
     H --> C
     C --> P
     C --> L
@@ -24,6 +29,7 @@ flowchart LR
     T -->|SSE 与历史查询| UI
 ```
 
+- **先问清楚再改码。** 使用现有模型提取触发条件、实际与预期结果。等待用户补充时不占执行名额，不创建 Docker 容器。重新打开工作台可以继续原任务。
 - **受控改码。** 默认保护测试文件和验证入口，项目可追加保护路径。构建、测试和静态检查由操作者配置，最终验证由 Harness 独立执行。
 - **可替换检索。** 任务级 Cordis 上下文按项目选择容器内 ripgrep 或企业索引。企业模式支持跨仓全文检索、导出符号影响分析和按提交读取参考源码。
 - **可核对的交付。** 评审卡关联补丁、真实退出码和跨仓影响面。工作台支持人工采纳、驳回和下载 Git Patch、PR 说明。任务轨迹和评审结论在服务重启后可回放。
@@ -63,6 +69,16 @@ npm run dev
 ```powershell
 docker build --build-arg NODE_IMAGE=mirror.gcr.io/library/node:24-bookworm-slim -f docker/sandbox-worker.Dockerfile -t forgepilot-sandbox:m1 .
 ```
+
+### 体验 M3 工单追问和记忆
+
+安装依赖并构建沙箱后运行 `npm run demo:m3`，打开 [离线演示](http://127.0.0.1:4312)。此入口不读取 `.env`，分类和改码动作使用固定脚本，实际检出、修改与测试在 Docker 内进行。演示记录单独保存在 `.forgepilot/m3-demo/`。
+
+1. 点击「填入示例缺陷」和「运行修复」。系统发现工单缺少触发条件，此时刷新页面仍能看到待回答的问题。
+2. 原样填写 `订单正好100元`，点击「补充并继续」。同一任务进入沙箱，评审卡记录基线退出码 1 和最终退出码 0。
+3. 点击「采纳」，再提交并补充同一示例。执行轨迹将显示已召回的同类工单数量。演示中的 Token 数为脚本模拟值。
+
+真实模型默认启用工单分析，沿用主模型端点。记忆默认关闭，可显式开启 SQLite 或 PostgreSQL。外部向量接口需要单独配置。[M3 配置、权限、验收与评测](docs/m3.md)
 
 ### 配置仓库、模型和验证命令
 
@@ -144,7 +160,9 @@ HTTP 服务绑定 `127.0.0.1`。任务以已提交的 `HEAD` 为基线，在断�
 | [x] M1 最小垂直闭环 | 已验收 | 单仓 Bug 修复、Docker 隔离、SSE、测试证据评审卡、版本化轨迹与历史回放 |
 | [x] M2 企业检索与评审 | 已通过本地端到端验收 | SQLite Trigram + Tree-sitter 索引、跨仓定位与主仓修复、团队权限、评审结论与补丁导出 |
 | [x] M2.5 评测与发布检查 | 本地首轮基线通过 | 22 题 × 3 组、版本清单、轨迹复核、发布阈值与离线回归工作流 |
-| [ ] M3 本地模型与数据闭环 | 规划中 | 本地 Triage、缺参追问、任务分类、长期记忆与数据回流 |
+| [x] M3.1–M3.2 工单分析与追问 | 已通过本机流程验收 | 复用 Pi AI、严格结构校验、限轮追问、原任务恢复和权限复核 |
+| [x] M3.3–M3.4 项目记忆与上下文 | 已通过双后端测试 | 人工采纳准入、授权过滤、相似样例与长度限制。远端向量接口使用模拟响应验证 |
+| [ ] M3 后续验收 | 进行中 | 已有导出、分类评测入口和 43 道 JS/TS 候选索引。待独立标注、线上模型评测和逐仓复现 |
 
 ## 目录
 
@@ -154,6 +172,8 @@ apps/server/                           Fastify 路由、任务服务、Harness �
 packages/core-contracts/               任务、插件、验证证据和事件契约
 packages/plugin-loop-pi/               Pi 执行循环、预算与重复失败熔断
 packages/plugin-llm-adapter/           演示模型和 OpenAI-compatible 推理端点
+packages/plugin-triage/               工单分类、结构提取、格式校验与重试
+packages/plugin-memory/               采纳记录、向量生成、权限过滤与相似度检索
 packages/plugin-retriever-local/       ripgrep 检索插件
 packages/plugin-retriever-enterprise/  跨仓检索、影响分析和参考文件适配
 packages/plugin-tools-sandbox/         Cordis 工具注册、Docker 工作区和写保护
@@ -176,6 +196,8 @@ npm run build
 npm test
 npm run test:docker
 npm run test:m2
+npm run test:m3
+npm run eval:m3
 npm run eval:m2 -- --validate
 npm run eval:m2
 ```

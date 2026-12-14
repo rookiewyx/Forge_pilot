@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { isTaskTerminal } from "@forgepilot/core-contracts";
-import type { ReviewDecision, TaskStatus, TaskSummary, TraceEvent } from "@forgepilot/core-contracts";
+import type { Clarification, ReviewDecision, TaskStatus, TaskSummary, TraceEvent } from "@forgepilot/core-contracts";
 import type { TaskClient, WorkbenchConfig } from "./task-client.ts";
+import { TaskRequestError } from "./task-client.ts";
 
 const lastTaskKey = "forgepilot.lastTask";
 
@@ -28,6 +29,7 @@ export function useTaskSession(taskClient: TaskClient, teamId?: string) {
   useEffect(() => {
     if (!id) return;
     let disposed = false;
+    let revision = 0;
     let closeStream: (() => void) | undefined;
     const reportError = (reason: Error) => { if (!disposed) setError(reason.message); };
     void taskClient.get(id).then((record) => {
@@ -42,21 +44,35 @@ export function useTaskSession(taskClient: TaskClient, teamId?: string) {
         onEvent(event) {
           if (disposed) return;
           setTrace((previous) => previous.some(({ id }) => id === event.id) ? previous : [...previous, event]);
-          if (event.status) setStatus(event.status);
-          if (event.status && isTaskTerminal(event.status)) {
+          const nextStatus = event.status;
+          if (!nextStatus) return;
+          setStatus(nextStatus);
+          setHistory((items) => items.map((item) => item.id === id ? { ...item, status: nextStatus } : item));
+          const current = ++revision;
+          if (nextStatus === "waiting_input" || isTaskTerminal(nextStatus)) {
             setReconnecting(false);
             setCancelling(false);
-            void taskClient.get(id).then((updated) => { if (!disposed) setTask(updated); }).catch(reportError);
-            void loadHistory().catch(reportError);
+            void taskClient.get(id).then((updated) => {
+              if (!disposed && current === revision) setTask(updated);
+            }).catch(reportError);
+            void taskClient.list().then((list) => {
+              if (!disposed && current === revision) setHistory(list);
+            }).catch(reportError);
           }
         },
       });
     }).catch((reason: Error) => {
       if (disposed) return;
+      if (!(reason instanceof TaskRequestError) || reason.status !== 404) {
+        reportError(reason);
+        return;
+      }
+      // The browser may remember an id from an old project or a removed trace.
       localStorage.removeItem(storageKey);
       setId("");
+      setTask(undefined);
       setStatus(undefined);
-      reportError(reason);
+      setTrace([]);
     });
     return () => { disposed = true; closeStream?.(); };
   }, [id, reviewRevision, taskClient, storageKey]);
@@ -65,6 +81,7 @@ export function useTaskSession(taskClient: TaskClient, teamId?: string) {
     if (taskId === id) return;
     if (taskId) localStorage.setItem(storageKey, taskId);
     else localStorage.removeItem(storageKey);
+    setError("");
     setTrace([]);
     setTask(undefined);
     setReconnecting(false);
@@ -109,5 +126,6 @@ export function useTaskSession(taskClient: TaskClient, teamId?: string) {
   }
 
   return { config, id, task, history, status, trace, error, reconnecting, submitting, cancelling, selectTask, submit, cancel,
+    clarify: (input: Clarification) => taskClient.clarify(id, input),
     decide, download: (artifact: "patch" | "pr") => taskClient.download(id, artifact) };
 }

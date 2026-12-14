@@ -1,10 +1,12 @@
-import type { ReviewDecision, TaskResult, TaskSummary, TraceEvent, VerificationCommands } from "@forgepilot/core-contracts";
+import type { Clarification, PendingInput, ReviewDecision, TaskResult, TaskSummary, TraceEvent, VerificationCommands } from "@forgepilot/core-contracts";
 import { isTaskTerminal } from "@forgepilot/core-contracts";
 
 export interface WorkbenchConfig {
   repo: string;
   mode: "demo" | "model";
   demoDescription: string;
+  triageEnabled: boolean;
+  memory: "off" | "local" | "remote";
   retrieval: "local" | "enterprise";
   verificationCommands?: VerificationCommands;
   permissions?: { canRunTask: boolean; canReview: boolean; userId: string; teamId: string };
@@ -12,13 +14,21 @@ export interface WorkbenchConfig {
 
 export interface TeamCredentials { teamId: string; token: string }
 export interface TeamOption { id: string; label: string }
-export type TaskDetails = TaskSummary & { result?: TaskResult; failure?: string };
+export type TaskDetails = TaskSummary & { result?: TaskResult; failure?: string; pending?: PendingInput };
 const taskPath = (id: string) => "/api/tasks/" + encodeURIComponent(id);
+
+export class TaskRequestError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 async function checked(response: Response): Promise<Response> {
   if (response.ok) return response;
   const error = await response.json().catch(() => null) as { message?: string } | null;
-  throw new Error(error?.message ?? "请求失败，请重试");
+  throw new TaskRequestError(response.status, error?.message ?? "请求失败，请重试");
 }
 
 export async function listTeamOptions(): Promise<TeamOption[]> {
@@ -47,6 +57,9 @@ export function createTaskClient(credentials?: TeamCredentials) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ description }),
     }),
     cancel: (id: string) => request<{ id: string }>(taskPath(id) + "/cancel", { method: "POST" }),
+    clarify: (id: string, input: Clarification) => request<{ id: string }>(taskPath(id) + "/clarify", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+    }),
     decide: (id: string, decision: Pick<ReviewDecision, "status" | "note">) => request<ReviewDecision>(
       taskPath(id) + "/decision",
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(decision) },

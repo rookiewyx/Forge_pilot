@@ -7,6 +7,8 @@
     "@forgepilot/core-contracts": "0.1.0",
     "@forgepilot/plugin-loop-pi": "0.1.0",
     "@forgepilot/plugin-llm-adapter": "0.1.0",
+    "@forgepilot/plugin-triage": "0.1.0",
+    "@forgepilot/plugin-memory": "0.1.0",
     "@forgepilot/plugin-retriever-enterprise": "0.1.0",
     "@forgepilot/plugin-retriever-local": "0.1.0",
     "@forgepilot/plugin-tools-sandbox": "0.1.0",

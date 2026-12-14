@@ -2,19 +2,24 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import Fastify from "fastify";
 import { demoDescription } from "@forgepilot/core-contracts";
-import type { AuthContext, TaskResult } from "@forgepilot/core-contracts";
+import type { IMemoryService, ITriageService, TaskResult } from "@forgepilot/core-contracts";
 import type { TaskRun } from "./harness.ts";
 import type { ProjectPolicy } from "./project-config.ts";
 import { registerTaskRoutes } from "./task-routes.ts";
 import { createTaskService } from "./task-service.ts";
 import { JsonlTraceStore } from "./trace-store.ts";
-import { createTeamAuth } from "./team-auth.ts";
+import { createTeamAuth, localAuth } from "./team-auth.ts";
 
 const localHost = /^(127\.0\.0\.1|localhost)(:\d+)?$/i;
 
 interface AppOptions {
   repo: string;
   demo: boolean;
+  demoTicket?: string;
+  workspaceKey?: string;
+  triage?: ITriageService;
+  memory?: IMemoryService;
+  remoteEmbedding?: boolean;
   tracePath: string;
   webPath?: string;
   policy: ProjectPolicy;
@@ -25,14 +30,16 @@ interface AppOptions {
 export function createApp(options: AppOptions) {
   const app = Fastify({ logger: false, bodyLimit: 16_384 });
   const { retrieval, commands: verificationCommands } = options.policy;
-  const allowedRepos = [...new Set([options.repo, ...(retrieval.type === "enterprise" ? retrieval.allowedRepos : [])])];
-  const auth: AuthContext = { userId: "local-operator", teamId: "local", allowedRepos,
-    canWriteCode: true, canRunShell: true, canReview: true };
+  const ticket = options.demoTicket ?? demoDescription;
+  const auth = localAuth(options.repo, options.policy);
   const teamAuth = createTeamAuth(options.policy.teams, auth, options.credentials ?? process.env);
   const tasks = createTaskService({
     repo: options.repo,
+    workspaceKey: options.workspaceKey,
     auth,
     store: new JsonlTraceStore(options.tracePath),
+    triage: options.triage,
+    memory: options.memory,
     run: options.run,
     reportError: (error) => app.log.error(error),
   });
@@ -56,15 +63,14 @@ export function createApp(options: AppOptions) {
     });
     api.get("/api/config", async (request) => {
       const current = request.forgeAuth!;
-      if (!teamAuth.options.length) return { repo: options.repo, mode: options.demo ? "demo" : "model",
-        demoDescription, retrieval: retrieval.type, verificationCommands };
       const canAccessRepo = current.allowedRepos.includes(options.repo);
-      return { repo: canAccessRepo ? options.repo : "", mode: options.demo ? "demo" : "model", demoDescription,
-        retrieval: retrieval.type, verificationCommands: canAccessRepo ? verificationCommands : undefined,
-        permissions: { canRunTask: canAccessRepo && current.canWriteCode && current.canRunShell,
+      return { repo: canAccessRepo ? options.repo : "", mode: options.demo ? "demo" : "model", demoDescription: ticket,
+        retrieval: retrieval.type, verificationCommands: canAccessRepo ? verificationCommands : undefined, triageEnabled: !!options.triage,
+        memory: !options.memory ? "off" : options.remoteEmbedding ? "remote" : "local",
+        permissions: !teamAuth.options.length ? undefined : { canRunTask: canAccessRepo && current.canWriteCode && current.canRunShell,
           canReview: current.canReview, userId: current.userId, teamId: current.teamId } };
     });
-    registerTaskRoutes(api, tasks, options.repo, options.demo);
+    registerTaskRoutes(api, tasks, options.repo, options.demo ? ticket : undefined);
   });
 
   if (options.webPath) {

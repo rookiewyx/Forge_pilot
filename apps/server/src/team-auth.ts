@@ -9,6 +9,12 @@ declare module "fastify" {
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
+export function localAuth(repo: string, { retrieval }: ProjectPolicy): AuthContext {
+  const allowedRepos = [...new Set([repo, ...(retrieval.type === "enterprise" ? retrieval.allowedRepos : [])])];
+  return { userId: "local-operator", teamId: "local", allowedRepos,
+    canWriteCode: true, canRunShell: true, canReview: true };
+}
+
 export function createTeamAuth(
   teams: ProjectPolicy["teams"], local: AuthContext, credentials: NodeJS.ProcessEnv,
 ) {
@@ -28,7 +34,7 @@ export function createTeamAuth(
     }
     return [team.id, { id: team.id, label: team.label ?? team.id, members }] as const;
   }));
-  function authenticate(request: FastifyRequest): AuthContext | null {
+  function authenticate(request: Pick<FastifyRequest, "headers">): AuthContext | null {
     if (!catalog.size) return local;
     const id = request.headers["x-forgepilot-team"];
     if (typeof id !== "string") return null;

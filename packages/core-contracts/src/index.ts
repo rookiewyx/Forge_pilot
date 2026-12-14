@@ -1,3 +1,6 @@
+export * from "./triage.ts";
+export * from "./memory.ts";
+
 export interface AuthContext {
   readonly userId: string;
   readonly teamId: string;
@@ -100,8 +103,10 @@ export interface IAgentLoopService {
   }): Promise<string>;
 }
 
-export type TaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
-export const isTaskTerminal = (status: TaskStatus) => status !== "queued" && status !== "running";
+export const taskStatuses = ["queued", "triaging", "waiting_input", "running", "succeeded", "failed", "cancelled", "interrupted"] as const;
+export type TaskStatus = typeof taskStatuses[number];
+export const isTaskTerminal = (status: TaskStatus) =>
+  status === "succeeded" || status === "failed" || status === "cancelled" || status === "interrupted";
 
 export interface VerificationEvidence extends VerificationResult {
   kind: VerificationKind;
@@ -131,7 +136,9 @@ export interface TaskResult {
   reviewCard?: ReviewCard;
 }
 
-export type TraceEventType = "status" | "model_request" | "model_response" | "tool_call" | "tool_result" | "verification" | "guardrail" | "review_decision";
+export const traceEventTypes = ["status", "model_request", "model_response", "tool_call", "tool_result", "verification",
+  "guardrail", "review_decision", "triage_result", "clarification", "memory_recall", "memory_write"] as const;
+export type TraceEventType = typeof traceEventTypes[number];
 export const guardrailKinds = ["verification_required", "file_thrash", "repeated_failure", "steps", "tokens", "timeout"] as const;
 
 export interface TraceEntry {
